@@ -18,6 +18,8 @@
 #ifndef REAIMGUI_RENDERER_HPP
 #define REAIMGUI_RENDERER_HPP
 
+#include "frame_snapshot.hpp"
+
 #include <array>
 #include <memory>
 
@@ -107,7 +109,23 @@ public:
   virtual void render(void *) = 0;
   virtual void swapBuffers(void *) = 0;
 
+  // Whether rendering now would present without waiting for the display.
+  // Replays between script frames (Context::replay) only run when it is true,
+  // so a renderer that cannot tell never replays.
+  virtual bool canPresentNow() const { return false; }
+
+  // Whether the window keeps showing the last presented frame by itself
+  // until the next present. Only then is a frame identical to it skipped.
+  virtual bool keepsLastFrame() const { return false; }
+  // The window lost or may have lost what it showed (an OS repaint, a
+  // resize): the next frame renders even if it is unchanged.
+  void invalidate() { m_presented.clear(); }
+
 protected:
+  // A backend could not draw this frame. Keep it retryable and do not swap
+  // incomplete output (including when rendering outside renderChanged).
+  void discardFrame() { m_skipped = true; invalidate(); }
+
   class ProjMtx {
   public:
     ProjMtx(const ImVec2 &pos, const ImVec2 &size, bool flip = false);
@@ -125,6 +143,15 @@ protected:
   };
 
   Window *m_window;
+
+private:
+  // what Renderer_RenderWindow, SwapBuffers and SetWindowSize call
+  void renderChanged(void *);
+  void swapRendered(void *);
+  void resize(ImVec2);
+
+  FrameSnapshot m_presented, m_next;
+  bool m_skipped {false};
 };
 
 #define REGISTER_RENDERER(priority, id, name, creator, flags)   \

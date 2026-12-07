@@ -19,6 +19,7 @@
 
 #include "context.hpp"
 #include "docker.hpp"
+#include "embed.hpp"
 #include "error.hpp"
 #include "platform.hpp"
 #include "viewport_forwarder.hpp"
@@ -56,8 +57,11 @@ static void createViewport(ImGuiViewport *viewport)
 {
   Viewport *instance;
 
-  if(Docker *docker {Context::current()->dockers().findByViewport(viewport)})
+  Context *ctx {Context::current()};
+  if(Docker *docker {ctx->dockers().findByViewport(viewport)})
     instance = new DockerHost {docker, viewport};
+  else if(const std::string *key {ctx->embeds().findByViewport(viewport)})
+    instance = new EmbedHost {*key, viewport};
   else
     instance = Platform::createWindow(viewport);
 

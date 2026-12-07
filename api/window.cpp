@@ -22,6 +22,7 @@
 #include "helper.hpp"
 
 #include "../src/api_eel.hpp"
+#include "../src/platform.hpp"
 #include "../src/viewport.hpp"
 #include "../src/window.hpp"
 
@@ -408,6 +409,42 @@ script may then move the window itself with SetWindowPos).)")
   auto *viewport {static_cast<Viewport *>(window->Viewport->PlatformUserData)};
   Window *platformWindow {dynamic_cast<Window *>(viewport)};
   return platformWindow && platformWindow->startMove();
+}
+
+API_FUNC(0_10, bool, RescueOffscreenRect, (Context*,ctx)
+(RW<double*>,x) (RW<double*>,y) (RW<double*>,w) (RW<double*>,h)
+(double,min_w) (double,min_h),
+R"(For a floating window about to be restored at a saved position and size: when
+no display shows any part of that rectangle, returns true with a place for it
+on screen. Pass the result to SetNextWindowPos and SetNextWindowSize before
+Begin.
+
+The displays are asked afresh and each is tested on its own, so a rectangle in a
+gap between displays counts as lost; one touching a display, or within a point
+of one, counts as shown. The new place is centered in the work area of the
+display holding REAPER's main window (else the primary display). A side that
+fits keeps its length exactly; a longer one shrinks to the work area, never
+below min_w or min_h.
+
+Returns false, leaving the rectangle as given, when any part of it may be on a
+display, when a side has no positive length or its endpoints cannot stay
+finite and distinct in ImGui coordinates, or when the displays cannot be read
+with certainty.
+Supported on macOS only; always false elsewhere.)")
+{
+  FRAME_GUARD;
+  if(!x || !y || !w || !h)
+    return false;
+  std::vector<WindowRescue::Monitor> monitors;
+  size_t preferred {};
+  if(!Platform::currentMonitors(&monitors, &preferred))
+    return false;
+  WindowRescue::Rect placed;
+  if(!WindowRescue::rescue({*x, *y, *w, *h}, min_w, min_h,
+      monitors, preferred, &placed))
+    return false;
+  *x = placed.x, *y = placed.y, *w = placed.w, *h = placed.h;
+  return true;
 }
 
 API_FUNC(0_5, void, SetWindowPosEx, (Context*,ctx)

@@ -111,7 +111,7 @@ Handle args (DrawList proxies, Fonts) each pay `assertValid` too.
 ### C++ extension surface (for comparison; examples/hello_world.cpp)
 - External extensions use generated `reaper_imgui_functions.h` (C API, same
   registered "safe" impls; `ImGui::init(plugin_getapi)` validates version).
-- `SetFrameCallback` (`api/context.cpp:325`, `API_FUNC_NATIVE`, native-only, v0.11)
+- `SetFrameCallback` (`api/context.cpp:338`, `API_FUNC_NATIVE`, native-only, v0.11)
   lets a native extension draw every frame with no defer script.
 - External extensions get **no raw `ImGui::*` and no `imgui_internal.h`** — only the
   public ReaImGui API. Real custom widget machinery (`ItemAdd`, `ItemSize`,
@@ -123,7 +123,7 @@ Handle args (DrawList proxies, Fonts) each pay `assertValid` too.
   `EnumDisplayMonitors` on Windows (`src/win32_platform.cpp:136`), called from
   `Context::beginFrame` with an upstream `// TODO only if changed`
   (`src/context.cpp:291`). Easy win: cache on `WM_DISPLAYCHANGE`.
-- Every open window rebuilds + re-renders + presents every defer tick (~30fps) even
+- Every open window rebuilds + re-renders + presents every defer tick (30 ms median, ~31 Hz, stock on macOS; 62.5 Hz measured 2026-10-31 with the third-party reaper_60fps extension, which re-arms the misc timer at 16 ms) even
   when idle. No dirty-tracking/power-saving exists.
 
 ## 4. The font optimization (the original motivation), concretely
@@ -186,6 +186,13 @@ loss with N contexts on one device; teardown order at REAPER exit.
    *inside* that call. Composite widgets (a few dozen public-API calls) don't
    justify native code; dense draw-heavy ones (10–50k prims, ~1–5ms/frame residual
    tax) do. Drive by profiling, not upfront.
+   First step (2026-10-31): `DrawList_AddLines` and `DrawList_AddRectsFilled` take
+   `reaper_array` coordinates and make the same `AddLine`/`AddRectFilled` calls in
+   one bridge crossing (`src/draw_batch.hpp`, byte-identical draw lists in
+   `tests/draw_batch_test.cpp`). LOOPMAKER's loop view was ~2,400 primitive calls a
+   frame (one rectangle and two edge segments per waveform column).
+   `DrawList_AddRectsFilledMultiColor` (2026-11-12) does the same for gradient rectangles with one set of corner
+   colors, for CREATE2's Whoosh waves: two gradient halves per column (`docs/MEASUREMENTS.md`).
 4b. **Asynchronous image loading (done 2026-09-01).** `CreateImage(file,
    ImageFlags_Async)` returns at once and decodes on a small worker pool
    (`src/image_loader.cpp`); `Image_GetState` / `Image_Wait` / `Image_GetError`

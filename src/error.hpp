@@ -28,8 +28,8 @@ public:
   using std::runtime_error::runtime_error;
 
   template<typename... Args>
-  runtime_error(std::format_string<Args...> fmt, Args&&... args)
-    : std::runtime_error {std::vformat(fmt.get(), std::make_format_args(args...))}
+  runtime_error(gui_format::format_string<Args...> fmt, Args&&... args)
+    : std::runtime_error {gui_format::vformat(fmt.get(), gui_format::make_format_args(args...))}
   {
     static_assert(sizeof...(Args) > 0);
   }

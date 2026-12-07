@@ -22,11 +22,14 @@
 #include "dialog.hpp"
 #include "localize.hpp"
 #include "renderer.hpp"
+#include "timer_rate.hpp"
 #include "win32_unicode.hpp"
 #include "window.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
+#include <string>
 #include <reaper_plugin.h>
 #include <reaper_plugin_functions.h>
 #include <reaper_plugin_secrets.h>
@@ -62,9 +65,21 @@ struct Combobox {
   std::optional<bool> isChangeEvent(short control, short notification) const;
 };
 
+struct RateCombobox {
+  int box, label;
+
+  void setup(const Setting<int> &) const {};
+  void setLabel(HWND, const TCHAR *) const;
+  void setValue(HWND, int)           const;
+  void apply(HWND, int *)            const;
+  bool hitTest(HWND, POINT) const;
+  std::optional<bool> isChangeEvent(short control, short notification) const;
+};
+
 template<typename T> struct Control;
 template<> struct Control<bool>                 { using type = Checkbox; };
 template<> struct Control<const RendererType *> { using type = Combobox; };
+template<> struct Control<int>                  { using type = RateCombobox; };
 
 template<typename T>
 struct Setting {
@@ -95,7 +110,7 @@ struct SettingVariant : std::variant<Setting<Ts>...> {
 #  define GDK_WORKAROUNDS
 #endif
 
-constexpr SettingVariant<bool, const RendererType *> SETTINGS[] {
+constexpr SettingVariant<bool, const RendererType *, int> SETTINGS[] {
   {&Settings::NoSavedSettings, false, TEXT("nosavedsettings"),
     "Restore window position, size, dock state and table settings",
     "Disable to force ReaImGui scripts to start with "
@@ -166,6 +181,12 @@ constexpr SettingVariant<bool, const RendererType *> SETTINGS[] {
 #endif
    Checkbox {IDC_FORCESOFTWARE, Checkbox::NoAction}
   },
+  {&Settings::TimerRate, 0, TEXT("timerrate") PLATFORM_SUFFIX,
+    "Script frame rate:",
+    "How often REAPER runs scripts and extension timers. A faster rate applies "
+    "to all of REAPER, not only nvk_GUI windows, and uses more CPU.",
+    RateCombobox {IDC_TIMERRATE, IDC_TIMERRATETXT},
+  },
 };
 
 constexpr const TCHAR *SECTION {TEXT("nvkgui")};
@@ -185,6 +206,14 @@ void Setting<const RendererType *>::read(const TCHAR *file) const
 }
 
 template<>
+void Setting<int>::read(const TCHAR *file) const
+{
+  *value = GetPrivateProfileInt(SECTION, key, defaultValue, file);
+  if(!TimerRate::isChoice(*value)) // a rate offered on another platform
+    *value = defaultValue;
+}
+
+template<>
 void Setting<bool>::write(const TCHAR *file) const
 {
   constexpr const TCHAR *bools[] {TEXT("0"), TEXT("1")};
@@ -201,6 +230,12 @@ template<>
 void Setting<const RendererType *>::reset() const
 {
   *value = RendererType::bestMatch("");
+}
+
+template<>
+void Setting<int>::write(const TCHAR *file) const
+{
+  WritePrivateProfileString(SECTION, key, WIDEN(std::to_string(*value).c_str()), file);
 }
 
 void Checkbox::setLabel(HWND window, const TCHAR *text) const
@@ -234,6 +269,30 @@ void Combobox::setValue(HWND window, const RendererType *value) const
   }
 }
 
+void RateCombobox::setLabel(HWND window, const TCHAR *text) const
+{
+  SetDlgItemText(window, label, text);
+}
+
+void RateCombobox::setValue(HWND window, const int value) const
+{
+  HWND combo {GetDlgItem(window, box)};
+  SendMessage(combo, CB_RESETCONTENT, 0, 0);
+
+  const auto add {[combo, value](const char *name, const int hz) {
+    const auto index {
+      SendMessage(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(WIDEN(name)))
+    };
+    SendMessage(combo, CB_SETITEMDATA, index, hz);
+    if(hz == value)
+      SendMessage(combo, CB_SETCURSEL, index, 0);
+  }};
+
+  add(L10N("REAPER default"), 0);
+  for(const int hz : TimerRate::choices())
+    add((std::to_string(hz) + " Hz").c_str(), hz);
+}
+
 void Checkbox::apply(HWND window, bool *value) const
 {
   const bool invert {(flags & Invert) != 0};
@@ -246,6 +305,13 @@ void Combobox::apply(HWND window, const RendererType **value) const
   const auto index {SendMessage(combo, CB_GETCURSEL, 0, 0)};
   *value = reinterpret_cast<const RendererType *>
     (SendMessage(combo, CB_GETITEMDATA, index, 0));
+}
+
+void RateCombobox::apply(HWND window, int *value) const
+{
+  HWND combo {GetDlgItem(window, box)};
+  const auto index {SendMessage(combo, CB_GETCURSEL, 0, 0)};
+  *value = static_cast<int>(SendMessage(combo, CB_GETITEMDATA, index, 0));
 }
 
 static bool hitTest(HWND window, const POINT point, const int control)
@@ -265,6 +331,12 @@ bool Combobox::hitTest(HWND window, const POINT point) const
   return ::hitTest(window, point, box) || ::hitTest(window, point, label);
 }
 
+bool RateCombobox::hitTest(HWND window, const POINT point) const
+{
+  return ::hitTest(window, point, box) || ::hitTest(window, point, label) ||
+    ::hitTest(window, point, IDC_TIMERRATESTATUS);
+}
+
 std::optional<bool> Checkbox::isChangeEvent
   (const short controlId, const short notification) const
 {
@@ -274,6 +346,14 @@ std::optional<bool> Checkbox::isChangeEvent
 }
 
 std::optional<bool> Combobox::isChangeEvent
+  (const short controlId, const short notification) const
+{
+  if(controlId == box)
+    return notification == CBN_SELCHANGE;
+  return std::nullopt;
+}
+
+std::optional<bool> RateCombobox::isChangeEvent
   (const short controlId, const short notification) const
 {
   if(controlId == box)
@@ -371,6 +451,50 @@ static void updateRendererOptions(HWND hwnd)
     type->flags & RendererType::CanForceSoftware);
 }
 
+constexpr UINT_PTR IDT_TIMERRATE_STATUS {0x6e0};
+
+static void updateTimerRateStatus(HWND hwnd)
+{
+  std::string status;
+  if(const int ms {TimerRate::baselineIntervalMs()}) {
+    status = L10N("Default here: ");
+    status += std::to_string(static_cast<int>(std::lround(1000.0 / ms)));
+    status += L10N(" Hz");
+    if(TimerRate::foreignOverrideLoaded())
+      status += L10N(" (set by reaper_60fps)");
+    KillTimer(hwnd, IDT_TIMERRATE_STATUS);
+  }
+  else {
+    status = L10N("Measuring default...");
+    // the baseline is measured about a second after REAPER starts
+    SetTimer(hwnd, IDT_TIMERRATE_STATUS, 250, nullptr);
+  }
+
+  SetDlgItemText(hwnd, IDC_TIMERRATESTATUS, WIDEN(status.c_str()));
+}
+
+// Faster rates affect all of REAPER: confirm before leaving the default.
+static void confirmTimerRate(HWND hwnd)
+{
+  static auto timerRate {findSetting(&Settings::TimerRate)};
+
+  int rate;
+  timerRate->control.apply(hwnd, &rate);
+  if(!rate || Settings::TimerRate)
+    return;
+
+  if(IDOK == MessageBox(hwnd,
+      WIDEN(L10N("A faster script frame rate makes REAPER run every script and "
+                 "extension timer more often, not only nvk_GUI windows, and "
+                 "increases CPU use. Other scripts that assume REAPER's default "
+                 "rate may behave differently.\n\nUse the faster rate?")),
+      WIDEN(L10N("nvk_GUI settings")),
+      MB_OKCANCEL | MB_ICONWARNING))
+    return;
+
+  timerRate->control.setValue(hwnd, Settings::TimerRate);
+}
+
 static void resetDefaults(HWND hwnd)
 {
   if(IDOK != MessageBox(hwnd,
@@ -388,6 +512,7 @@ static void resetDefaults(HWND hwnd)
 
   Settings::save();
   Action::refreshAll();
+  TimerRate::apply();
   updateRendererOptions(hwnd);
 }
 
@@ -399,6 +524,8 @@ static void processCommand(HWND hwnd,
     EnableWindow(GetDlgItem(GetParent(hwnd), IDC_PREFS_APPLY), true);
     if(control == IDC_RENDERER)
       updateRendererOptions(hwnd);
+    else if(control == IDC_TIMERRATE)
+      confirmTimerRate(hwnd);
     return;
   }
 
@@ -424,6 +551,7 @@ static WDL_DLGRET settingsProc(HWND hwnd, const unsigned int message,
       }, setting);
     }
     updateRendererOptions(hwnd);
+    updateTimerRateStatus(hwnd);
     EnableWindow(GetDlgItem(hwnd, IDC_VERSION), false);
     resizer.init(hwnd);
     resizer.init_item(IDC_GROUPBOX, 0.f, 0.f, 1.f, 1.f);
@@ -434,7 +562,14 @@ static WDL_DLGRET settingsProc(HWND hwnd, const unsigned int message,
   case WM_SIZE:
     resizer.onResize();
     return 0;
+  case WM_TIMER:
+    if(wParam == IDT_TIMERRATE_STATUS)
+      updateTimerRateStatus(hwnd);
+    return 0;
   case WM_SHOWWINDOW: // to clear shownText when the page becomes inactive
+    if(wParam)
+      updateTimerRateStatus(hwnd); // the baseline may have been measured since
+    [[fallthrough]];
   case WM_SETCURSOR:  // WM_MOUSEMOVE is not sent over children controls (win32)
     updateHelp(hwnd);
     return 0;
@@ -449,6 +584,8 @@ static WDL_DLGRET settingsProc(HWND hwnd, const unsigned int message,
     }
     Settings::save();
     Action::refreshAll();
+    TimerRate::apply();
+    updateTimerRateStatus(hwnd);
     return 0;
   }
 
@@ -501,6 +638,8 @@ void Settings::setup()
       setting.write(file);
     }, setting);
   }
+
+  TimerRate::setup(); // measures REAPER's rate, then applies TimerRate
 }
 
 void Settings::save()
@@ -518,5 +657,6 @@ void Settings::save()
 
 void Settings::teardown()
 {
+  TimerRate::teardown();
   plugin_register("-prefpage", reinterpret_cast<void *>(&g_page));
 }

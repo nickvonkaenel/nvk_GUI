@@ -23,12 +23,14 @@
 #include <array>
 #include <bitset>
 #include <memory>
+#include <vector>
 
 using ReaDockID = unsigned int;
 using ImGuiID   = unsigned int;
 
 class Window;
 struct ImGuiDockNode;
+struct ImGuiWindow;
 
 int CompatDockGetPosition(int whichDock); // for REAPER v5
 const char *DockGetPositionName(int pos);
@@ -67,22 +69,35 @@ public:
 
   DockerList();
   void drawAll();
+  bool mayDock(const ImGuiWindow &);
   Docker *findById(ReaDockID);
   Docker *findByViewport(const ImGuiViewport *);
   const Docker *dropTarget() const { return m_dropTarget; }
 
 private:
+  struct DropDwell {
+    ImGuiID source {};
+    ImGuiID target {};
+    double readyAt {};
+    int lastFrame {-1};
+    bool armed {};
+
+    bool ready(ImGuiID sourceId, ImGuiID targetId, double now);
+  };
+
   Docker *findByChildHwnd(HWND);
   const Docker *findNearby(ImVec2) const;
   std::array<Docker, DOCKER_COUNT> m_dockers;
   const Docker *m_dropTarget;
+  DropDwell m_dockerDwell;
+  std::vector<DropDwell> m_windowDwells;
 };
 
-class DockerHost final : public Viewport {
+class DockerHost final : public HostViewport {
 public:
   DockerHost(Docker *, ImGuiViewport *);
-  Docker *docker() const { return m_docker; }
-  Window *window() const { return m_window.get(); }
+  Docker *docker() const override { return m_docker; }
+  Window *window() const override { return m_window.get(); }
 
   void create() override;
   void destroy() override;
@@ -101,6 +116,7 @@ public:
   float scaleFactor() const override;
   void onChanged() override;
   void setIME(ImGuiPlatformImeData *) override;
+  bool canPresentNow() const override;
 
 private:
   Docker *m_docker;

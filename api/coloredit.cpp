@@ -124,7 +124,12 @@ the _NoOptions flag to your calls.)")
 {
   FRAME_GUARD;
   sanitizeColorEditFlags(flags);
-  ImGui::SetColorEditOptions(flags);
+  for(const auto mask : {ImGuiColorEditFlags_DisplayMask_, ImGuiColorEditFlags_DataTypeMask_,
+                        ImGuiColorEditFlags_PickerMask_, ImGuiColorEditFlags_InputMask_}) {
+    if(!(flags & mask))
+      flags |= ImGuiColorEditFlags_DefaultOptions_ & mask;
+  }
+  ctx->IO().ConfigColorEditFlags = flags;
 }
 
 API_SECTION_DEF(colorFlags, ROOT_SECTION, "Flags");

@@ -23,6 +23,7 @@
 #include "window.hpp"
 #include "window_flags.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <imgui/imgui.h>
 #include <imgui/imgui_internal.h>
@@ -207,26 +208,85 @@ DockerList::DockerList()
 {
 }
 
+bool DockerList::DropDwell::ready(
+  const ImGuiID sourceId, const ImGuiID targetId, const double now)
+{
+  if(!targetId) {
+    *this = {};
+    return false;
+  }
+
+  constexpr double dropDelay {0.35};
+  if(sourceId != source || targetId != target)
+    *this = {sourceId, targetId, now + dropDelay};
+  return now >= readyAt;
+}
+
 void DockerList::drawAll()
 {
-  if(!(ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_DockingEnable))
+  const ImGuiIO &io {ImGui::GetIO()};
+  if(!(io.ConfigFlags & ImGuiConfigFlags_DockingEnable)) {
+    m_dropTarget = nullptr;
+    m_dockerDwell = {};
+    m_windowDwells.clear();
     return;
+  }
 
   const ImGuiPayload *payload {ImGui::GetDragDropPayload()};
-  if(payload && payload->IsDataType(IMGUI_PAYLOAD_TYPE_WINDOW)) {
-    const ImVec2 cursorPos {Platform::getCursorPos()};
-    HWND target {Platform::windowFromPoint(cursorPos)};
-    m_dropTarget = findByChildHwnd(target);
-    if(!m_dropTarget && IsChild(GetMainHwnd(), target))
-      m_dropTarget = findNearby(cursorPos);
-  }
-  else
+  if(!payload || !payload->IsDataType(IMGUI_PAYLOAD_TYPE_WINDOW)) {
     m_dropTarget = nullptr;
+    m_dockerDwell = {};
+    m_windowDwells.clear();
+  }
+  else if(io.MouseDown[ImGuiMouseButton_Left]) {
+    const ImVec2 cursorPos {Platform::getCursorPos()};
+    const HWND target {Platform::windowFromPoint(cursorPos)};
+    const Docker *candidate {findByChildHwnd(target)};
+    if(!candidate && IsChild(GetMainHwnd(), target))
+      candidate = findNearby(cursorPos);
+    m_dropTarget = m_dockerDwell.ready(payload->SourceId,
+      candidate ? candidate->nodeId() : 0, ImGui::GetTime()) ? candidate : nullptr;
+  }
+  else if(!io.MouseReleased[ImGuiMouseButton_Left] || m_dockerDwell.source != payload->SourceId) {
+    m_dropTarget = nullptr;
+    m_dockerDwell = {};
+  }
+  // Keep the preview docker alive through release so it can receive the drop.
 
   for(Docker &docker : m_dockers) {
     docker.update(false);
     docker.draw();
   }
+}
+
+bool DockerList::mayDock(const ImGuiWindow &window)
+{
+  const ImGuiContext &ctx {*ImGui::GetCurrentContext()};
+  const ImGuiID source {ctx.DragDropPayload.SourceId};
+  m_windowDwells.erase(std::remove_if(m_windowDwells.begin(), m_windowDwells.end(),
+    [source, &ctx](const DropDwell &dwell) {
+      return dwell.source != source || dwell.lastFrame < ctx.FrameCount - 1;
+    }), m_windowDwells.end());
+  const auto found {std::find_if(m_windowDwells.begin(), m_windowDwells.end(),
+    [&window](const DropDwell &dwell) { return dwell.target == window.ID; })};
+
+  // Release only to a candidate that was ready in the previous held frame.
+  if(!ctx.IO.MouseDown[ImGuiMouseButton_Left])
+    return found != m_windowDwells.end() && found->armed;
+
+  DropDwell &dwell {found == m_windowDwells.end() ? m_windowDwells.emplace_back() : *found};
+  dwell.armed = dwell.ready(source, window.ID, ctx.Time);
+  dwell.lastFrame = ctx.FrameCount;
+
+  // A REAPER docker already waited before it was opened. Reuse that wait
+  // for its dockspace so opening a collapsed docker incurs only one pause.
+  if(m_dropTarget && m_dockerDwell.source == source && window.DockNodeAsHost &&
+     window.DockNodeAsHost->ID == m_dropTarget->nodeId()) {
+    dwell.readyAt = ctx.Time;
+    dwell.armed = true;
+  }
+
+  return dwell.armed;
 }
 
 Docker *DockerList::findById(const ReaDockID id)
@@ -431,7 +491,7 @@ static void DockWindowActivate2(HWND window)
 }
 
 DockerHost::DockerHost(Docker *docker, ImGuiViewport *viewport)
-  : Viewport {viewport}, m_docker {docker},
+  : HostViewport {viewport}, m_docker {docker},
     m_window {Platform::createWindow(viewport, this)}
 {
 }
@@ -531,6 +591,11 @@ void DockerHost::setAlpha(float)
 float DockerHost::scaleFactor() const
 {
   return m_window->scaleFactor();
+}
+
+bool DockerHost::canPresentNow() const
+{
+  return m_window && m_window->canPresentNow();
 }
 
 void DockerHost::onChanged()

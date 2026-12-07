@@ -225,3 +225,114 @@ Memory: RSS grew ~206 MB for 200 resident tiles (115 MB decoded) before,
 because the Bitmap kept its pixel vector next to the GPU texture. With the
 CPU copy released after upload the held delta is the GPU texture alone
 (see the v7 run below for the measured figure).
+
+## 2026-11-01 — Dear ImGui 1.93 and CPU draw-pipeline work
+
+Apple M3 Max, macOS, `debugoptimized` (-O2) root GUI build. Opt-in
+`DrawProfileTest.DISABLED_CpuPipeline`: median of seven trials, 2,000 iterations
+per trial after 50 warmup iterations. Production-compatible legacy stroke mode,
+2x pixel density, 256 rounded cards and 512 lines (6,144 vertices, 16,896 indices).
+Composition additionally paints eight regions of 128 lines each.
+
+| Operation | Reference | Updated | Reduction |
+|---|---:|---:|---:|
+| Identical frame: capture+compare vs direct comparison | 6.45 us | 3.49 us | 46% |
+| Compose with discarded vs retained output capacity | 26.68 us | 19.07 us | 29% |
+
+Both columns use the **updated ImGui core**. The compositor reference deliberately
+clears output capacity before expansion to reproduce the old ImVector assignment
+allocation pattern. This isolates the optimization; it is not an end-to-end
+1.92-vs-1.93 comparison. Earlier trials varied (about 21–29% composition and
+41–46% snapshot reductions), so treat the percentages as workload-specific.
+Building the reference draw list took 18.32 us in this run.
+
+These measurements exclude Lua, OS monitor queries, GPU submission, presentation,
+and total REAPER CPU. They justify the focused copy/allocation changes, not a
+claim about whole-application speed or a larger compositor rewrite.
+
+## 2026-11-12 — the window under the pointer, and nvk_SIGNAL's idle frame
+
+Apple M3 Max, macOS 15.7, REAPER 7.84, Metal renderer, release builds. nvk_SIGNAL's own action in disposable
+portable hosts (`out/disposable-reaper/signal-perf-*`), floating at 1600x560 with the Waveform, Spectrum, Meters,
+Loudness and Vectorscope in one row, audio device open, nothing playing. Whole-loop frame time taken at
+`Loop.Start`/`Loop.End` with no profiling hooks, 600 frames a run after 30 warmup frames, each comparison as three
+runs interleaved between two hosts that differ only in the thing compared. Other sessions were building on the
+machine throughout (load average 5 to 25), so treat single runs as noisy and the interleaved means as the result.
+
+**`Context::viewportUnder`.** `beginFrame` asked the window server which window was under the pointer on every
+frame of every context (`+[NSWindow windowNumberAtPoint:belowWindowWithWindowNumber:]`, a mach round trip). In a
+process sample of an idle SIGNAL it was 177 of the 336 main-thread samples under the script's deferred frame. It
+usually cost about 0.1 ms and took 2.4 ms roughly every fifth frame, which is what made the frame-time histogram
+bimodal. A viewport can only be under a point inside its own window, so the query is now made only when the
+pointer is inside one of the context's windows (`Platform::windowMayContainPoint`, one point wider than the view;
+always true on Windows and Linux, where the query is local).
+
+| pointer outside SIGNAL's windows | mean | median | p95 |
+|---|---:|---:|---:|
+| before | 1.72 ms | 0.80 ms | 4.52 ms |
+| after | 0.62 ms | 0.59 ms | 0.73 ms |
+
+With the pointer inside a window the query still ran every frame; the next section removes most of those. Equivalence was checked with a temporary build
+that always asked and counted every frame the gate would have answered differently, while SIGNAL's window was
+moved to carry each edge and corner across the pointer a point at a time, floating and docked: 3,420 frames, 303
+of them with the pointer genuinely over the window, 3,058 with the query skipped, no mismatch.
+
+**The spectrum's native region** reported live content on every paint, so the display clock replayed and
+recomposited the window at display rate in silence (about 1.5% of a core between the main thread and the display
+link thread). nvk_API's drawer now reports live content only while a paint moves the traces, and for 250 ms after
+(three analysis updates when those are further apart). In silence the display link stops; the script's frames
+keep painting the region, so the first movement after a rest is drawn by the next of them.
+
+**The rest of the frame is SIGNAL's own Lua**, measured the same way with both native changes in place:
+
+| state | before | after |
+|---|---:|---:|
+| idle, write head at the left edge | 0.66 ms | 0.60 ms |
+| write head mid-waveform, particles visible | 0.71 ms | 0.65 ms |
+| selected item, 60 regions | 0.86 ms | 0.79 ms |
+| selected item, 1,800 regions (mean / p95) | 1.56 / 4.36 ms | 0.93 / 1.02 ms |
+
+From `Colors.PushWindow` (a display window pushed all 60 theme colors again each frame, of which at most four can
+differ from the applied layer), one push of the toolbar's shared button style, the particle pass held in locals
+(bit-identical over 32,000 simulated frames), and reusing the selected item's region layout, which was 325 KB of
+garbage a frame at 1,800 regions.
+
+Not measured: SIGNAL while audio plays (the hosts ran in silence, since playback needs the owner's opt-in), and
+Windows, where the pointer query was already local.
+
+## 2026-11-12 — the window under a resting pointer, and gradient rectangles in one call
+
+Same machine and builds; nvk_CREATE2 in a disposable host with a clone of the owner's library, floating at
+1499x935. Other sessions were building throughout (load average 40 to 70).
+
+**The pointer inside a window.** The answer for one point is now kept until something that could change it
+happens in the application: an event it handles, any of its windows moving, resizing, showing, hiding, closing or
+changing key, a menu opening or closing, one of our windows changing its level or whether it takes the mouse, or an
+application becoming active (`PointerHit` in `cocoa_platform.mm`). A window of another application can still change
+above a resting pointer without any of that reaching REAPER, so a kept answer is asked again after 100 ms. A moving
+pointer is asked about every frame, as before.
+
+Timed in one process with a temporary switch that asked on every frame, alternating 300 frames each way, the
+pointer at rest inside CREATE2's window (Design, Sampler tab):
+
+| whole-loop frame time | asked every frame | kept | 
+|---|---:|---:|
+| mean of four rounds | 5.48 ms | 4.60 ms |
+| each round's mean | 5.03, 5.23, 5.37, 6.31 | 4.09, 4.39, 5.31, 4.62 |
+
+About one frame in four still asks at rest (83 of 330). A temporary build compared every kept answer with a fresh
+one while the machine was in ordinary use, the pointer moving over other applications' windows inside CREATE2's
+frame: 974 kept answers, 3 of them different from the fresh one, the oldest 93 ms old. Those are the case the
+100 ms covers: another application's window appearing or leaving under a still pointer.
+
+Not verified live: that each in-application change is seen at once. Staging it needs one of the host's windows to
+be frontmost under the pointer, and every window of the host sat behind the owner's full-screen application. It
+rests on AppKit posting the notifications listed in `PointerHit`, with the 100 ms as the bound if one is missed.
+The Linux and Windows builds answer the question locally and keep nothing.
+
+**`DrawList_AddRectsFilledMultiColor`** fills a list of rectangles with one set of four corner colors, as
+`DrawList_AddRectsFilled` does with one color: the same `AddRectFilledMultiColor` calls in the same order
+(`draw_batch_test.cpp` holds the draw lists byte for byte). CREATE2's Whoosh draws a gradient column per pixel,
+1,700 to 4,100 rectangles a frame depending on the sounds. A call through the script bridge is 0.26 us and a value
+copied into a `reaper.array` 0.011 us. Alternating the two ways in one process, 4 x 300 frames each with 4,072
+rectangles: 7.64 to 6.96 ms mean, 6.54 to 6.07 ms median.

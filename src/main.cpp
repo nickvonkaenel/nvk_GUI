@@ -23,6 +23,7 @@
 
 #include "action.hpp"
 #include "api.hpp"
+#include "display_clock.hpp"
 #include "docker.hpp"
 #include "font_registry.hpp"
 #include "image_loader.hpp"
@@ -190,10 +191,17 @@ void openDocumentation()
   ShellExecute(nullptr, TEXT("open"), path.c_str(), nullptr, nullptr, SW_SHOW);
 }
 
+extern const char g_buildInfo[];
+
 extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
   REAPER_PLUGIN_HINSTANCE instance, reaper_plugin_info_t *rec)
 {
+  // The volatile store keeps the provenance marker through dead stripping and LTO.
+  [[maybe_unused]] static const char *volatile buildInfo;
+  buildInfo = g_buildInfo;
+
   if(!rec) {
+    DisplayClock::teardown(); // no tick may reach a destroyed context
     API::teardown();
     Resource::destroyAll(); // save context settings
     ImageLoader::teardown(); // no Bitmap left to adopt a result

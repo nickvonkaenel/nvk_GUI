@@ -17,6 +17,7 @@
 
 #include "error.hpp"
 
+#include "assert_context.hpp"
 #include "context.hpp"
 #include "dialog.hpp"
 #include "localize.hpp"
@@ -219,6 +220,9 @@ void Error::report(Context *ctx, const backend_error &ex)
 
 void Error::throwAssertionFailure(const char *message)
 {
+  // The context ends before the script sees the error; keep what a crash
+  // report needs (GetLastAssertion).
+  AssertContext::capture(message);
   throw imgui_error {"Assertion failed: {}", message};
 }
 

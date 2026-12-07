@@ -46,8 +46,8 @@ static T *currentEvent(const int expectedType)
     return nullptr;
 }
 
-GDKWindow::GDKWindow(ImGuiViewport *viewport, DockerHost *dockerHost)
-  : Window {viewport, dockerHost}, m_ime {nullptr}, m_imeOpen {false}
+GDKWindow::GDKWindow(ImGuiViewport *viewport, HostViewport *host)
+  : Window {viewport, host}, m_ime {nullptr}, m_imeOpen {false}
 {
 }
 
@@ -113,7 +113,7 @@ void GDKWindow::show()
 
   // makes Hyprland disable its borders
   const char *wm = getenv("XDG_CURRENT_DESKTOP");
-  if(!isDocked() && wm && !strcmp(wm, "Hyprland"))
+  if(!isHosted() && wm && !strcmp(wm, "Hyprland"))
     gdk_window_set_type_hint(getOSWindow(), GDK_WINDOW_TYPE_HINT_SPLASHSCREEN);
 }
 
@@ -143,13 +143,15 @@ void GDKWindow::setAlpha(const float alpha)
 
 void GDKWindow::update()
 {
+  releaseWheelModifiers();
   if(GetFocus() == m_hwnd)
     SWELL_SetClassName(m_hwnd, getSwellClass());
 
-  const ImGuiViewportFlags diff {m_previousFlags ^ m_viewport->Flags};
-  m_previousFlags = m_viewport->Flags;
+  const ImGuiViewportFlags flags {effectiveFlags()};
+  const ImGuiViewportFlags diff {m_previousFlags ^ flags};
+  m_previousFlags = flags;
 
-  if(!diff || isDocked())
+  if(!diff || isHosted())
     return;
 
   GdkWindow *native {getOSWindow()};
@@ -173,7 +175,7 @@ void GDKWindow::update()
   }
 
   if(diff & ImGuiViewportFlags_TopMost) {
-    if(m_viewport->Flags & ImGuiViewportFlags_TopMost)
+    if(flags & ImGuiViewportFlags_TopMost)
       SWELL_SetWindowLevel(m_hwnd, 1);
     else
       SWELL_SetWindowLevel(m_hwnd, 0);

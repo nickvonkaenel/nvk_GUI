@@ -23,7 +23,10 @@
 #include "window.hpp"
 
 #include <AppKit/AppKit.h>
+#include <atomic>
 #include <imgui/imgui.h>
+#include <memory>
+#include <vector>
 #include <Metal/Metal.h>
 #include <QuartzCore/CAMetalLayer.h>
 #include <QuartzCore/CATransaction.h>
@@ -49,7 +52,16 @@ constexpr uint8_t SHADER_LIBRARY[] {
 #  include "metal_shader.metal.ipp"
 };
 
-enum Buffers { VertexBuf, IndexBuf };
+// Vertex and index buffers of one frame. The GPU reads them after commit, so a
+// set stays busy until its command buffer completes and is never rewritten
+// while in flight.
+struct FrameBuffers {
+  id<MTLBuffer> vertices, indices;
+  std::atomic<bool> busy {};
+};
+
+// in-flight frames per window before frames are dropped instead of allocating
+constexpr size_t MAX_FRAME_BUFFERS {8};
 
 class MetalRenderer final : public Renderer {
 public:
@@ -59,6 +71,9 @@ public:
   void setSize(ImVec2) override;
   void render(void *) override;
   void swapBuffers(void *) override;
+  bool canPresentNow() const override;
+  // the layer keeps showing its last drawable until another is presented
+  bool keepsLastFrame() const override { return true; }
 
 private:
   struct Shared {
@@ -76,14 +91,17 @@ private:
     id<MTLRenderPipelineState> m_renderPipelineState;
   };
 
-  void resizeBuffer(size_t buf,
+  std::shared_ptr<FrameBuffers> acquireFrameBuffers();
+  void resizeBuffer(__strong id<MTLBuffer> &,
     unsigned int wantSize, unsigned int reserveExtra, unsigned int stride);
 
   std::shared_ptr<Shared> m_shared;
   bool m_firstFrame;
   CAMetalLayer *m_layer;
   MTLRenderPassDescriptor *m_renderPass;
-  id<MTLBuffer> m_buffers[2]; 
+  std::vector<std::shared_ptr<FrameBuffers>> m_frameBuffers;
+  // drawables presented but not yet on screen (shared with their handlers)
+  std::shared_ptr<std::atomic<int>> m_undisplayed;
 };
 
 static id<MTLFunction> getShaderFunc(id<MTLLibrary> library, NSString *name)
@@ -267,7 +285,8 @@ void MetalRenderer::Shared::deleteTexture(ImTextureData *tex)
 }
 
 MetalRenderer::MetalRenderer(RendererFactory *factory, Window *window)
-  : Renderer {window}, m_firstFrame {true}
+  : Renderer {window}, m_firstFrame {true},
+    m_undisplayed {std::make_shared<std::atomic<int>>(0)}
 {
   m_shared = factory->getSharedData<Shared>();
   if(!m_shared) {
@@ -300,16 +319,29 @@ MetalRenderer::~MetalRenderer()
 {
 }
 
-void MetalRenderer::resizeBuffer(const size_t buf, const unsigned int wantSize,
+std::shared_ptr<FrameBuffers> MetalRenderer::acquireFrameBuffers()
+{
+  for(const auto &buffers : m_frameBuffers) {
+    if(!buffers->busy.load(std::memory_order_acquire))
+      return buffers;
+  }
+
+  if(m_frameBuffers.size() >= MAX_FRAME_BUFFERS)
+    return nullptr; // the GPU is that far behind: drop this frame
+
+  return m_frameBuffers.emplace_back(std::make_shared<FrameBuffers>());
+}
+
+void MetalRenderer::resizeBuffer(__strong id<MTLBuffer> &buffer, const unsigned int wantSize,
   const unsigned int reserveExtra, const unsigned int stride)
 {
-  if(m_buffers[buf] && [m_buffers[buf] length] >= wantSize * stride)
+  if(buffer && [buffer length] >= wantSize * stride)
     return;
 
   const unsigned int size {(wantSize + reserveExtra) * stride};
   constexpr auto options
     {MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined};
-  m_buffers[buf] = [m_shared->m_device newBufferWithLength:size options:options];
+  buffer = [m_shared->m_device newBufferWithLength:size options:options];
 }
 
 void MetalRenderer::setSize(const ImVec2 size)
@@ -349,14 +381,16 @@ void MetalRenderer::render(void *)
       drawable = [m_layer nextDrawable];
   }
 
-  if(!drawable) {
+  const std::shared_ptr<FrameBuffers> buffers
+    {drawable ? acquireFrameBuffers() : nullptr};
+  if(!buffers) {
     // execute queued texture operations even when the window is occluded
     [[m_shared->m_commandQueue commandBuffer] commit];
-    return;
+    return discardFrame();
   }
 
-  resizeBuffer(VertexBuf, drawData->TotalVtxCount, 5000, sizeof(ImDrawVert));
-  resizeBuffer(IndexBuf, drawData->TotalIdxCount, 10000, sizeof(ImDrawIdx));
+  resizeBuffer(buffers->vertices, drawData->TotalVtxCount, 5000, sizeof(ImDrawVert));
+  resizeBuffer(buffers->indices, drawData->TotalIdxCount, 10000, sizeof(ImDrawIdx));
 
   m_renderPass.colorAttachments[0].texture = drawable.texture;
   m_renderPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
@@ -381,14 +415,14 @@ void MetalRenderer::render(void *)
   }];
 
   const ProjMtx projMatrix {drawData->DisplayPos, drawData->DisplaySize};
-  [commandEncoder setVertexBuffer:m_buffers[VertexBuf] offset:0 atIndex:0];
+  [commandEncoder setVertexBuffer:buffers->vertices offset:0 atIndex:0];
   [commandEncoder setVertexBytes:&projMatrix length:sizeof(ProjMtx) atIndex:1];
 
   size_t vtxOffset {}, idxOffset {};
   for(const ImDrawList *cmdList : drawData->CmdLists) {
-    memcpy(static_cast<char *>(m_buffers[VertexBuf].contents) + vtxOffset,
+    memcpy(static_cast<char *>(buffers->vertices.contents) + vtxOffset,
       cmdList->VtxBuffer.Data, cmdList->VtxBuffer.Size * sizeof(ImDrawVert));
-    memcpy(static_cast<char *>(m_buffers[IndexBuf].contents) + idxOffset,
+    memcpy(static_cast<char *>(buffers->indices.contents) + idxOffset,
       cmdList->IdxBuffer.Data, cmdList->IdxBuffer.Size * sizeof(ImDrawIdx));
 
     for(const ImDrawCmd &cmd : cmdList->CmdBuffer) {
@@ -410,7 +444,7 @@ void MetalRenderer::render(void *)
       [commandEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
                                  indexCount:cmd.ElemCount
                                   indexType:sizeof(ImDrawIdx) == 2 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
-                                indexBuffer:m_buffers[IndexBuf]
+                                indexBuffer:buffers->indices
                           indexBufferOffset:idxOffset + (cmd.IdxOffset * sizeof(ImDrawIdx))];
     }
 
@@ -419,12 +453,32 @@ void MetalRenderer::render(void *)
   }
 
   [commandEncoder endEncoding];
+  // counted until it reaches the screen (or is dropped) for canPresentNow
+  if(@available(macOS 10.15.4, *)) {
+    const std::shared_ptr<std::atomic<int>> undisplayed {m_undisplayed};
+    ++*undisplayed;
+    [drawable addPresentedHandler:^(id<MTLDrawable>) { --*undisplayed; }];
+  }
+
   // equivalent to [commandBuffer presentDrawable:drawable]; without slowing
   // down when presenting multiple windows sharing the same command queue
   [commandBuffer addScheduledHandler:^(id<MTLCommandBuffer>) { [drawable present]; }];
+  // the block's copy keeps the set alive if this renderer is destroyed meanwhile
+  buffers->busy.store(true, std::memory_order_relaxed);
+  [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) {
+    buffers->busy.store(false, std::memory_order_release);
+  }];
   [commandBuffer commit];
 }
 
 void MetalRenderer::swapBuffers(void *)
 {
+}
+
+bool MetalRenderer::canPresentNow() const
+{
+  // without presented handlers there is no telling: never replay
+  if(@available(macOS 10.15.4, *))
+    return *m_undisplayed <= 0;
+  return false;
 }

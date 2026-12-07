@@ -92,9 +92,9 @@ void Platform::install()
   io.BackendPlatformName = "reaper_imgui_win32";
 }
 
-Window *Platform::createWindow(ImGuiViewport *viewport, DockerHost *dockerHost)
+Window *Platform::createWindow(ImGuiViewport *viewport, HostViewport *host)
 {
-  return new Win32Window {viewport, dockerHost};
+  return new Win32Window {viewport, host};
 }
 
 static int CALLBACK enumMonitors(HMONITOR monitor, HDC, LPRECT, LPARAM)
@@ -160,6 +160,16 @@ static HWND windowBehind(HWND candidate, const POINT point)
   }
 
   return hit;
+}
+
+bool Platform::windowMayContainPoint(HWND, ImVec2)
+{
+  return true; // windowFromPoint is answered locally here, so it is always asked
+}
+
+void Platform::windowsChanged()
+{
+  // windowFromPoint is answered locally here, so nothing is kept
 }
 
 HWND Platform::windowFromPoint(const ImVec2 nativePoint)
@@ -263,7 +273,7 @@ float Platform::scaleForWindow(HWND hwnd)
   return Win32Window::scaleForDpi(Win32Window::dpiForWindow(hwnd));
 }
 
-HCURSOR Platform::getCursor(const ImGuiMouseCursor cur)
+HCURSOR Platform::getCursor(const ImGuiMouseCursor cur, bool)
 {
   if(cur == ImGuiMouseCursor_None)
     return nullptr;
@@ -303,10 +313,26 @@ void Platform::releaseCapture()
   ReleaseCapture();
 }
 
+bool Platform::modalActive()
+{
+  // A modal dialog disables the window that owns it: REAPER's main window for
+  // the dialogs it shows while loading a project. One call, cheap every frame.
+  HWND main {GetMainHwnd()};
+  return main && !IsWindowEnabled(main);
+}
+
 bool Platform::isAppActive()
 {
   DWORD pid {};
   if(HWND foreground {GetForegroundWindow()})
     GetWindowThreadProcessId(foreground, &pid);
   return pid == GetCurrentProcessId();
+}
+
+bool Platform::currentMonitors(std::vector<WindowRescue::Monitor> *, size_t *)
+{
+  // The per-frame monitor list mixes physical pixels (MainPos, MainSize) with
+  // work areas divided by each monitor's own scale, so its rectangles are not in
+  // one coordinate space. Unsupported until that is resolved.
+  return false;
 }

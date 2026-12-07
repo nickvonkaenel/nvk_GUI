@@ -30,7 +30,7 @@ using ImGuiViewportFlags = int;
 
 class CocoaWindow final : public Window {
 public:
-  CocoaWindow(ImGuiViewport *, DockerHost *);
+  CocoaWindow(ImGuiViewport *, HostViewport *);
   ~CocoaWindow() override;
 
   void create() override;

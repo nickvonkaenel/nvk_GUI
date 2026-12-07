@@ -233,6 +233,14 @@ API_FUNC(0_1, int, GetMouseCursor, (Context*,ctx),
   return ImGui::GetMouseCursor();
 }
 
+API_FUNC(0_10, void, SetSplitterCursor, (Context*,ctx)
+(bool,vertical),
+"Show the platform split cursor for a vertical divider (drag horizontally) or horizontal divider (drag vertically).")
+{
+  FRAME_GUARD;
+  ctx->setSplitterCursor(vertical);
+}
+
 API_FUNC(0_1, void, SetMouseCursor, (Context*,ctx)
 (int,cursor_type),
 "Set desired mouse cursor shape. See MouseCursor_* for possible values.")

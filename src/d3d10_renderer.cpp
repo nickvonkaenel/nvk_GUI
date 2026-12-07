@@ -50,6 +50,11 @@ public:
   void setSize(ImVec2) override;
   void render(void *) override;
   void swapBuffers(void *) override;
+  // Present(0, 0) never waits for the display, and buffers are mapped with
+  // WRITE_DISCARD, so a replay can render at any time.
+  bool canPresentNow() const override { return true; }
+  // the swap chain's image stays on screen until the next Present
+  bool keepsLastFrame() const override { return true; }
 
 private:
   struct Shared {
@@ -406,21 +411,23 @@ void D3D10Renderer::render(void *)
   if(!setupBuffer(m_buffers[VertexBuf],
                   drawData->TotalVtxCount, 5000, sizeof(ImDrawVert),
                   D3D10_BIND_VERTEX_BUFFER))
-    return;
+    return discardFrame();
   if(!setupBuffer(m_buffers[IndexBuf],
                   drawData->TotalIdxCount, 10000, sizeof(ImDrawIdx),
                   D3D10_BIND_INDEX_BUFFER))
-    return;
+    return discardFrame();
 
   // copy data to the vertex/index buffers
   ImDrawVert *vertexData;
   ImDrawIdx *indexData;
   if(FAILED(m_buffers[VertexBuf]->Map(
       D3D10_MAP_WRITE_DISCARD, 0, reinterpret_cast<void **>(&vertexData))))
-    return;
+    return discardFrame();
   if(FAILED(m_buffers[IndexBuf]->Map(
-      D3D10_MAP_WRITE_DISCARD, 0, reinterpret_cast<void **>(&indexData))))
-    return;
+      D3D10_MAP_WRITE_DISCARD, 0, reinterpret_cast<void **>(&indexData)))) {
+    m_buffers[VertexBuf]->Unmap();
+    return discardFrame();
+  }
   for(const ImDrawList *cmdList : drawData->CmdLists) {
     memcpy(vertexData, cmdList->VtxBuffer.Data,
            cmdList->VtxBuffer.Size * sizeof(ImDrawVert));
@@ -435,7 +442,7 @@ void D3D10Renderer::render(void *)
   const ProjMtx projMatrix {drawData->DisplayPos, drawData->DisplaySize};
   void *constData;
   if(FAILED(m_buffers[ConstantBuf]->Map(D3D10_MAP_WRITE_DISCARD, 0, &constData)))
-    return;
+    return discardFrame();
   memcpy(constData, &projMatrix, sizeof(ProjMtx));
   m_buffers[ConstantBuf]->Unmap();
 

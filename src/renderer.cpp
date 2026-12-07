@@ -144,9 +144,49 @@ void Renderer::install()
   ImGuiPlatformIO &pio {ImGui::GetPlatformIO()};
   // pio.Renderer_CreateWindow  = &createViewport;
   // pio.Renderer_DestroyWindow = &destroyViewport;
-  pio.Renderer_SetWindowSize = &Forwarder::wrap<&Renderer::setSize>;
-  pio.Renderer_RenderWindow  = &Forwarder::wrap<&Renderer::render>;
-  pio.Renderer_SwapBuffers   = &Forwarder::wrap<&Renderer::swapBuffers>;
+  pio.Renderer_SetWindowSize = &Forwarder::wrap<&Renderer::resize>;
+  pio.Renderer_RenderWindow  = &Forwarder::wrap<&Renderer::renderChanged>;
+  pio.Renderer_SwapBuffers   = &Forwarder::wrap<&Renderer::swapRendered>;
+}
+
+// Presents only frames that differ from the one on screen. The script still
+// builds every frame, so nothing it shows (hover included) can lag; only an
+// identical render is skipped. A platform repaint (non-null userData) always
+// renders.
+void Renderer::renderChanged(void *userData)
+{
+  m_skipped = false;
+  if(userData || !keepsLastFrame()) {
+    m_presented.clear();
+    render(userData);
+    return;
+  }
+
+  const ImDrawData *data {m_window->viewport()->DrawData};
+  if(m_presented.matches(data)) {
+    m_skipped = true;
+    return;
+  }
+  if(!m_next.capture(data)) {
+    m_presented.clear();
+    render(userData);
+    return;
+  }
+  render(userData);
+  if(!m_skipped)
+    m_presented.swap(m_next);
+}
+
+void Renderer::swapRendered(void *userData)
+{
+  if(!m_skipped)
+    swapBuffers(userData);
+}
+
+void Renderer::resize(const ImVec2 size)
+{
+  invalidate();
+  setSize(size);
 }
 
 Renderer::Renderer(Window *window)

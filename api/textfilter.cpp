@@ -18,6 +18,7 @@
 #include "helper.hpp"
 
 #include "textfilter.hpp"
+#include <imgui/imgui_internal.h>
 
 TextFilter::TextFilter(const char *filter)
   : m_filter {filter}
@@ -74,7 +75,9 @@ API_FUNC(0_5_6, bool, TextFilter_Draw, (TextFilter*,filter)
 {
   FRAME_GUARD;
 
-  return (*filter)->Draw(API_GET(label), API_GET(width));
+  if(API_GET(width) != 0.0)
+    ImGui::SetNextItemWidth(API_GET(width));
+  return (*filter)->Draw(API_GET(label));
 }
 
 API_FUNC(0_5_6, bool, TextFilter_PassFilter, (TextFilter*,filter)

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath> // abs
+#include <cstdint>
 #include <imgui/imgui.h>
 #include <reaper_plugin_functions.h>
 
@@ -92,10 +93,11 @@ struct Bitmap::Update {
 // that outlives the Bitmap (Subresource eviction of a collected resource) can
 // still unregister its texture.
 struct Bitmap::Installs {
-  std::vector<ImTextureData *> textures;
+  std::vector<ImageTextureData *> textures;
 };
 
 struct ImageTextureData {
+  ImGuiContext *context;
   ImTextureData *tex;
   std::shared_ptr<Bitmap::Installs> installs;
   unsigned int version;
@@ -217,12 +219,13 @@ void Bitmap::releasePixels()
 {
   if(m_keepPixels || !m_hasSource || m_pixels.empty() || !m_updates.empty())
     return;
-  for(ImTextureData *tex : m_installs->textures) {
+  for(auto *install : m_installs->textures) {
+    auto *tex {install->tex};
     if(tex->Status != ImTextureStatus_OK)
       return;
   }
-  for(ImTextureData *tex : m_installs->textures)
-    tex->Pixels = nullptr;
+  for(auto *install : m_installs->textures)
+    install->tex->Pixels = nullptr;
   m_pixels.release();
 }
 
@@ -242,39 +245,43 @@ void Bitmap::copyPixels(int x, int y, unsigned int w, unsigned int h,
   const int width {m_pixels.width()}, height {m_pixels.height()};
   if(x >= width || y >= height)
     return;
+  const auto skipColumns {static_cast<unsigned int>(-std::min<int64_t>(0, x))};
+  const auto skipRows {static_cast<unsigned int>(-std::min<int64_t>(0, y))};
+  if((skipColumns && skipColumns >= w) || (skipRows && skipRows >= h))
+    return;
 
   if(!pitch)
     pitch = w;
   else if(pitch < w)
     throw reascript_error {"pitch is smaller than width"};
 
-  if(offset >= pixels->size || pitch * h > pixels->size - offset)
+  const uint64_t required {static_cast<uint64_t>(offset) + static_cast<uint64_t>(pitch) * h};
+  if(offset >= pixels->size || required > pixels->size)
     throw reascript_error
-      {"pixel array size must be at least {}", offset + (pitch * h)};
+      {"pixel array size must be at least {}", required};
 
-  if(x < 0)
-    w += x, offset -= x, x = 0;
-  if(y < 0)
-    h += y, offset -= y * pitch, y = 0;
-
-  w = std::min<unsigned int>(w, width  - x);
-  h = std::min<unsigned int>(h, height - y);
+  x = std::max(x, 0);
+  y = std::max(y, 0);
+  offset += skipRows * pitch + skipColumns;
+  w = std::min<unsigned int>(w - skipColumns, width  - x);
+  h = std::min<unsigned int>(h - skipRows, height - y);
   if(w < 1 || h < 1)
     return;
 
   // scripts that read or write pixels keep them resident from now on
   ensurePixels();
   m_keepPixels = true;
-  for(ImTextureData *tex : m_installs->textures) {
+  for(auto *install : m_installs->textures) {
+    auto *tex {install->tex};
     if(!tex->Pixels)
       tex->Pixels = m_pixels.data();
   }
 
   const auto outPitch {width * 4};
-  auto *out {m_pixels.data() + (x + (y * width)) * 4};
-  auto *in {pixels->data + offset};
-
+  auto *firstRow {m_pixels.data() + (x + (y * width)) * 4};
   for(unsigned short iy {}; iy < h; ++iy) {
+    auto *out {firstRow + iy * outPitch};
+    auto *in {pixels->data + offset + iy * pitch};
     for(unsigned short ix {}; ix < w; ++ix) {
       auto pixel {reinterpret_cast<uint32_t *>(&out[ix * 4])};
       if constexpr(Write) // double to int overflow is undefined behavior!
@@ -282,11 +289,58 @@ void Bitmap::copyPixels(int x, int y, unsigned int w, unsigned int h,
       else
         in[ix] = Color::toBigEndian(*pixel);
     }
-    out += outPitch, in += pitch;
   }
 
   if constexpr(Write)
     m_updates.emplace_back(x, y, w, h, ++m_version);
+}
+
+ImageTextureData *Bitmap::regionInstall()
+{
+  const auto it {std::find_if(m_installs->textures.begin(), m_installs->textures.end(),
+    [](const auto *install) { return install->context == ImGui::GetCurrentContext(); })};
+  auto *data {it == m_installs->textures.end() ? nullptr : *it};
+  if(!data || data->tex->WantDestroyNextFrame ||
+      (data->tex->Status != ImTextureStatus_OK && data->tex->Status != ImTextureStatus_WantUpdates))
+    return nullptr;
+  keepAlive();
+  if(Context *ctx {Context::current()})
+    ctx->touch<ImageTextureData>(this); // keep the proven installation in use
+  return data;
+}
+
+ImTextureData *Bitmap::regionTexture()
+{
+  auto *data {regionInstall()};
+  return data ? data->tex : nullptr;
+}
+
+bool Bitmap::writeRegion(const int x, const int y,
+  const int w, const int h, const unsigned int *rgba)
+{
+  auto *data {regionInstall()};
+  ImTextureData *tex {data ? data->tex : nullptr};
+  if(!tex || !rgba || !tex->Pixels || x < 0 || y < 0 || w < 1 || h < 1 ||
+      x > tex->Width - w || y > tex->Height - h)
+    return false;
+  for(int row {}; row < h; ++row) {
+    auto *dst {static_cast<unsigned int *>(tex->GetPixelsAt(x, y + row))};
+    for(int i {}; i < w; ++i)
+      dst[i] = Color::fromBigEndian(rgba[static_cast<size_t>(row) * w + i]);
+  }
+  m_updates.emplace_back(x, y, w, h, ++m_version);
+  m_keepPixels = true;
+  queueTextureUpdates(tex, data->version);
+  return true;
+}
+
+Image *Image::forReplay(void *handle, const unsigned int uniqId)
+{
+  Image *image {static_cast<Image *>(handle)};
+  if(!Resource::isValid(image) || image->uniqId() != uniqId || !image->ready())
+    return nullptr;
+  image->keepAlive();
+  return image;
 }
 
 ImTextureRef Bitmap::texture(Context *ctx)
@@ -296,12 +350,42 @@ ImTextureRef Bitmap::texture(Context *ctx)
   return ctx->touch<ImageTextureData>(this)->tex->GetTexRef();
 }
 
+// OpenGL frees its textures with the last window, so closing a window puts every
+// image back in WantCreate, and those that released their pixels have none to
+// upload. Decoding them all on reopen would stall it, and no draw list needs
+// them: an image used this frame got its pixels back in update(). The rest wait
+// off the renderers' list, which ImGui::Render rebuilds every frame.
+void Bitmap::holdTexturesWithoutPixels(ImVector<ImTextureData *> &textures)
+{
+  const auto end {std::remove_if(textures.begin(), textures.end(),
+    [](const ImTextureData *texture) {
+      return texture->Status == ImTextureStatus_WantCreate && !texture->Pixels;
+    })};
+  if(end != textures.end())
+    textures.resize(static_cast<int>(end - textures.begin()));
+}
+
+void Bitmap::retireTexture(ImTextureData *tex)
+{
+  tex->Pixels = nullptr; // ensure it can't accidentally be used after free
+
+  // Without this, a texture reaching Destroyed is taken for one the backend
+  // freed mid-run, and the next NewFrame asks to create it again from the
+  // pixels just dropped.
+  tex->WantDestroyNextFrame = true;
+
+  // A texture no viewport ever rendered (a persistent script's closed window)
+  // has nothing for a backend to release.
+  const bool uploaded
+    {tex->TexID != ImTextureID_Invalid || tex->BackendUserData};
+  tex->Status = uploaded ? ImTextureStatus_WantDestroy : ImTextureStatus_Destroyed;
+}
+
 static void uninstall(Context *, ImageTextureData *data)
 {
   auto &textures {data->installs->textures};
-  textures.erase(std::find(textures.begin(), textures.end(), data->tex));
-  data->tex->Status = ImTextureStatus_WantDestroy;
-  data->tex->Pixels = nullptr; // ensure it can't accidentally be used after free
+  textures.erase(std::find(textures.begin(), textures.end(), data));
+  Bitmap::retireTexture(data->tex);
   delete data;
 }
 
@@ -309,7 +393,11 @@ SubresourceData Bitmap::install(Context *ctx)
 {
   ensurePixels();
 
-  ImTextureData *tex {ctx->createTexture()};
+  return installTexture(ctx->imgui(), ctx->createTexture());
+}
+
+SubresourceData Bitmap::installTexture(ImGuiContext *context, ImTextureData *tex)
+{
   tex->UniqueID = uniqId();
   tex->Status = ImTextureStatus_WantCreate;
   tex->Format = ImTextureFormat_RGBA32;
@@ -318,9 +406,9 @@ SubresourceData Bitmap::install(Context *ctx)
   tex->BytesPerPixel = 4;
   tex->Pixels = m_pixels.data();
   tex->RefCount = 1;
-  m_installs->textures.push_back(tex);
-
-  return {new ImageTextureData {tex, m_installs, m_version}, &uninstall};
+  auto data {std::make_unique<ImageTextureData>(ImageTextureData{context, tex, m_installs, m_version})};
+  m_installs->textures.push_back(data.get());
+  return {data.release(), &uninstall};
 }
 
 void Bitmap::update(Context *, void *user)

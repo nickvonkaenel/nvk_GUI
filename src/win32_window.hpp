@@ -26,7 +26,7 @@ public:
   static unsigned int dpiForMonitor(HMONITOR);
   static unsigned int dpiForWindow(HWND);
 
-  Win32Window(ImGuiViewport *, DockerHost *);
+  Win32Window(ImGuiViewport *, HostViewport *);
   ~Win32Window() override;
 
   void create() override;
@@ -34,6 +34,7 @@ public:
   void show() override;
   void setPosition(ImVec2) override;
   void setSize(ImVec2) override;
+  ImVec2 getSize() const override;
   void setTitle(const char *) override;
   void setAlpha(float) override;
   void update() override;

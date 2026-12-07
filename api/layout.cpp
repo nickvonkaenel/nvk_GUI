@@ -209,11 +209,11 @@ API_FUNC(0_1, void, PushClipRect, (Context*,ctx)
 "")
 {
   FRAME_GUARD;
-  ImGui::PushClipRect(
-    ImVec2(clip_rect_min_x, clip_rect_min_y),
-    ImVec2(clip_rect_max_x, clip_rect_max_y),
-    intersect_with_current_clip_rect
-  );
+  const ImVec2 crMin(clip_rect_min_x, clip_rect_min_y);
+  const ImVec2 crMax(clip_rect_max_x, clip_rect_max_y);
+  ctx->noteDrawListClipPush(ImGui::GetWindowDrawList(), crMin, crMax,
+    intersect_with_current_clip_rect);
+  ImGui::PushClipRect(crMin, crMax, intersect_with_current_clip_rect);
 }
 
 API_FUNC(0_1, void, PopClipRect, (Context*,ctx),
@@ -221,6 +221,7 @@ API_FUNC(0_1, void, PopClipRect, (Context*,ctx),
 {
   FRAME_GUARD;
   ImGui::PopClipRect();
+  ctx->noteDrawListClipPop(ImGui::GetWindowDrawList());
 }
 
 API_FUNC(0_1, bool, IsRectVisible, (Context*,ctx)

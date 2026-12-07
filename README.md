@@ -10,32 +10,18 @@ state (ini files, screensets, action IDs, prefs page, ObjC classes) under
 its own names. Stock ReaImGui keeps serving third-party scripts; our
 scripts depend on this fork. Requires REAPER 7.28+.
 
-This repository is developed in place as the `vendor/nvk_GUI` submodule of
-nvk_API (`~/repos/nvk_API/vendor/nvk_GUI`), and that is deliberately the only
-working copy: the standalone clone that used to sit beside it drifted four
-commits behind and swallowed a change patched into it. Commit here, push, then
-bump the submodule pointer in nvk_API. The Dear ImGui patches this fork needs
-live on the `nvk-patches` branch of `https://github.com/nickvonkaenel/imgui`;
-keep them on that branch and pushed, or `git submodule update` will strand
-them.
+This component is developed in the NVK Audio monorepo. Build and verify it with
+`python3 tools/check.py gui` from the checkout root; that command does not deploy.
+The historical standalone repositories are preserved separately.
 
-Branch layout:
-- `main` — the fork: upstream + our patch series (rebrand first, then
-  functional changes).
-- `archive/*` — retired history kept for reference: `pre-nvk_GUI-rewrite`
-  (the lineage before the rebrand rewrite) and `font-system-fallback-pr`
-  (the branch prepared for an upstream PR).
-- `master` — tracks `upstream/master` (cfillion's Codeberg). To pull
-  upstream changes: `git fetch upstream && git checkout master &&
-  git merge --ff-only upstream/master && git checkout main &&
-  git merge master`, then run `tools/rebrand_check.sh` and the coexistence
-  smoke test (`tools/coexist_smoke.lua`, stock and fork loaded in one REAPER).
+The vendored Dear ImGui source is based on `v1.93.0-docking`
+(`4e02e84cbb85d48881388e7090c2dfa1708c02a1`). ReaImGui's upstream baseline
+remains `b3466c103d9ccd64b1192a2615f2188d1e739ab8` from
+<https://codeberg.org/cfillion/reaimgui>. See [the upgrade notes](docs/IMGUI_UPGRADE.md)
+for retained patches, compatibility decisions, and verification.
 
-Upstream ReaImGui lives at <https://codeberg.org/cfillion/reaimgui>: issues,
-releases and the ReaPack distribution of the stock extension belong there, not
-here. This fork is distributed only inside the nvk_API ReaPack package, which
-installs it beside nvk_API; development builds are installed by nvk_API's
-`build.sh`.
+The fork is distributed inside the nvk_API ReaPack package. Publication and
+installation follow the root monorepo workflow.
 
 Licensed under the LGPL v3 or later, like upstream (see COPYING.LESSER).
 
@@ -60,6 +46,17 @@ gesture. Physical cursor movement immediately resumes normal polling. The flag
 does not enable automated dragging or scrolling, and does not affect stock ReaImGui.
 `tests/event_mouse_test.cpp` covers both modes, including normal clicks, movement
 during a drag, release cancellation, focus reset, and the default-off path.
+
+## Scripted test input
+
+`TestInject` (Lua `ImGui.TestInject`, guarded with `rawget(ImGui, 'TestInject')`) lets
+a script queue synthetic mouse, wheel, key and text input for its own context, in
+ImGui coordinates, without the system mouse or keyboard; it needs no setting. While
+injection owns a context the real cursor is not polled and real input in it is
+ignored until the sequence goes idle and the person clicks, types, scrolls or points
+at it again, or the script sends `release`. `src/test_input.hpp` describes the rules
+and `tests/test_input_test.cpp` covers them. SHARED's `DevInput` wraps it for nvk
+scripts.
 
 ## Build from source
 

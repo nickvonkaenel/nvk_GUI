@@ -27,9 +27,12 @@
 #include <vector>
 
 class Context;
+struct ImGuiContext;
+struct ImageTextureData;
 class LICE_IBitmap;
 struct ImTextureData;
 struct ImTextureRef;
+template<typename T> struct ImVector;
 struct reaper_array;
 
 class Image : public Resource {
@@ -52,6 +55,10 @@ public:
   static Image *fromFile(const char *, bool async = false);
   static Image *fromMemory(const char *, int size, bool async = false);
   static void decode(std::istream &, PixelBuffer &); // any registered format
+  // The image a recorded draw (such as a DrawStamp) referenced, if it is still
+  // the same live, ready image. Replaying counts as using it: the image is kept
+  // alive, since replay may be the script's only use of it.
+  static Image *forReplay(void *handle, unsigned int uniqId);
 
   virtual size_t width()  const = 0;
   virtual size_t height() const = 0;
@@ -81,9 +88,19 @@ public:
   SubresourceData install(Context *) override;
   void update(Context *, void *) override;
 
+  SubresourceData installTexture(ImGuiContext *, ImTextureData *);
+  ImTextureData *regionTexture();
+  bool writeRegion( int x, int y, int w, int h, const unsigned int *);
+
   // Queues the pixel writes made since `version` on the texture, on top of
   // rectangles a frame without a rendered viewport left unconsumed.
   void queueTextureUpdates(ImTextureData *, unsigned int &version);
+
+  // Hands a texture whose image no longer uses it over to destruction.
+  static void retireTexture(ImTextureData *);
+
+  // Takes textures no renderer can create yet off the list handed to renderers.
+  static void holdTexturesWithoutPixels(ImVector<ImTextureData *> &);
 
   template<bool Write>
   void copyPixels(int x, int y,
@@ -103,6 +120,7 @@ protected:
   PixelBuffer &pixels() { return m_pixels; }
 
 private:
+  ImageTextureData *regionInstall();
   struct Update;
   friend Image *Image::fromFile(const char *, bool);
   friend Image *Image::fromMemory(const char *, int, bool);

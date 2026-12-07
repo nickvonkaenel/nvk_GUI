@@ -22,7 +22,9 @@
 #include "error.hpp"
 #include "font_registry.hpp"
 
+#include <chrono>
 #include <functional>
+#include <limits>
 
 #include <reaper_plugin_functions.h>
 #include <WDL/wdltypes.h>
@@ -54,6 +56,7 @@ FlatSet<Resource *> Resource::g_rsx;
 Resource::Timer *Resource::g_timer;
 
 static unsigned int  g_reentrant, g_scriptRunCount, g_nextUniqId;
+static std::chrono::steady_clock::time_point g_lastTick;
 static unsigned char g_consecutiveGcFrames, g_flags;
 static WNDPROC g_mainProc;
 
@@ -107,6 +110,14 @@ Resource::Timer::~Timer()
     g_flags |= MainProcOverriden;
 }
 
+double Resource::secondsSinceTick()
+{
+  if(g_lastTick == decltype(g_lastTick) {})
+    return std::numeric_limits<double>::infinity();
+  return std::chrono::duration<double>
+    {std::chrono::steady_clock::now() - g_lastTick}.count();
+}
+
 void Resource::Timer::tick()
 {
   const bool blocked {isDeferLoopBlocked()};
@@ -121,6 +132,8 @@ void Resource::Timer::tick()
 
   if(blocked)
     return;
+
+  g_lastTick = std::chrono::steady_clock::now();
 
   // fonts owning a shared-atlas instance persist for the whole session
   FontRegistry::keepOwnersAlive();

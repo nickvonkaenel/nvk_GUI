@@ -20,9 +20,14 @@
 #include "color.hpp"
 #include "configvar.hpp"
 #include "docker.hpp"
+#include "embed.hpp"
+#include "draw_stamp.hpp"
 #include "error.hpp"
 #include "font.hpp"
 #include "font_registry.hpp"
+#include "image.hpp"
+#include "display_clock.hpp"
+#include "native_region.hpp"
 #include "keymap.hpp"
 #include "platform.hpp"
 #include "renderer.hpp"
@@ -30,6 +35,7 @@
 #include "viewport.hpp"
 #include "window.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <imgui/imgui_internal.h>
 #include <reaper_plugin_functions.h>
@@ -54,6 +60,13 @@ enum StateFlags {
 constexpr ImGuiMouseButton DND_MouseButton {ImGuiMouseButton_Left};
 constexpr ImGuiConfigFlags PRIVATE_CONFIG_FLAGS
   {ImGuiConfigFlags_ViewportsEnable};
+
+// nvk_GUI: TestInput's busy and idle timing.
+static double testInputClock()
+{
+  using Clock = std::chrono::steady_clock;
+  return std::chrono::duration<double> {Clock::now().time_since_epoch()}.count();
+}
 
 class TempCurrent {
 public:
@@ -121,8 +134,10 @@ Context::Context(const char *label, const int userConfigFlags)
     m_iniFilename     {generateIniFilename(m_id)                         },
     m_imgui           {ImGui::CreateContext(FontRegistry::atlasForNewContext())},
     m_dockers         {std::make_unique<DockerList>()                    },
+    m_embeds          {std::make_unique<EmbedList>()                     },
     m_rendererFactory {std::make_unique<RendererFactory>()               },
-    m_font            {new SysFont {SysFont::SANS_SERIF}                 }
+    m_font            {new SysFont {SysFont::SANS_SERIF}                 },
+    m_regions         {std::make_unique<NativeRegion::Compositor>()      }
 {
   if(!*label) // does not prohibit empty window titles
     throw reascript_error {"context label is required"};
@@ -142,9 +157,15 @@ Context::Context(const char *label, const int userConfigFlags)
   io.BackendFlags |= ImGuiBackendFlags_RendererHasViewports;
   io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
   io.ConfigDebugIsDebuggerPresent = true;
+  // Existing ReaScript primitives use the pre-1.93 stroke coordinates. Keep
+  // their placement while using the new renderer and its optimized paths.
+  io.ConfigDebugDrawListDefaultsToStrokeLegacy = true;
   io.ConfigDockingNoSplit = Settings::DockingNoSplit;
   io.ConfigDockingTransparentPayload = Settings::DockingTransparentPayload;
   io.ConfigDockingWithShift = Settings::DockingWithShift;
+  m_imgui->DockNodeDropTargetFilter = [](const ImGuiWindow *window) {
+    return Context::current()->dockers().mayDock(*window);
+  };
   io.ConfigNavCaptureKeyboard = Settings::NavCaptureKbd;
   io.ConfigNavCursorVisibleAlways = Settings::NavCurAlways;
   io.ConfigNavMoveSetMousePos = Settings::NavMoveMouse;
@@ -156,6 +177,9 @@ Context::Context(const char *label, const int userConfigFlags)
     // report clean error messages without assertion decorations ('0 && "msg"')
     if(ctx->IO.ConfigErrorRecoveryEnableAssert)
       throw imgui_error {msg};
+    // nvk_GUI: recovery is on, so ImGui unwinds the stack itself and the
+    // script reads what happened with TakeRecoveredError.
+    static_cast<Context *>(ctx->IO.UserData)->recordRecoveredError(msg);
   };
   io.ConfigErrorRecoveryEnableAssert = true;
   io.ConfigErrorRecoveryEnableTooltip = false;
@@ -189,6 +213,7 @@ Context::Context(const char *label, const int userConfigFlags)
 
 Context::~Context()
 {
+  clearDrawStampState();
   setCurrent();
   screenset_unregisterByParam(this);
 
@@ -270,6 +295,120 @@ bool Context::usesSharedAtlas() const
   return FontRegistry::isSharedAtlas(m_imgui->IO.Fonts);
 }
 
+void Context::clearDrawStampState()
+{
+  for(DrawStampData *stamp : m_activeStamps)
+    stamp->cancelRecording();
+  m_activeStamps.clear();
+  m_activeSplitters.clear();
+}
+
+void Context::beginDrawStamp(DrawStampData *stamp)
+{
+  if(!stamp)
+    return;
+  if(std::find(m_activeStamps.begin(), m_activeStamps.end(), stamp) == m_activeStamps.end())
+    m_activeStamps.push_back(stamp);
+}
+
+void Context::endDrawStamp(DrawStampData *stamp)
+{
+  const auto it {std::find(m_activeStamps.begin(), m_activeStamps.end(), stamp)};
+  if(it != m_activeStamps.end())
+    m_activeStamps.erase(it);
+}
+
+void Context::noteDrawListClipPush(const ImDrawList *dl, const ImVec2 min,
+  const ImVec2 max, const bool intersect)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteClipPush(min, max, intersect);
+  }
+}
+
+void Context::noteDrawListClipPop(const ImDrawList *dl)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  const int sizeAfterPop {dl->_ClipRectStack.Size};
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteClipPop(sizeAfterPop);
+  }
+}
+
+void Context::noteDrawListText(const ImDrawList *dl, const ImVec2 pos,
+  const float fontSize, const char *text, const int vtxBefore,
+  const int vtxAfter)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteText(dl, pos, fontSize, text, vtxBefore, vtxAfter);
+  }
+}
+
+void Context::noteDrawListImage(const ImDrawList *dl, void *handle,
+  const unsigned int uniqId, const ImTextureRef texRef)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteImage(handle, uniqId, texRef);
+  }
+}
+
+void Context::setDrawListSplitterActive(const ImDrawList *dl,
+  const void *splitter, const bool active)
+{
+  auto it {std::find_if(m_activeSplitters.begin(), m_activeSplitters.end(),
+    [&](const ActiveSplitter &entry) {
+      return entry.dl == dl && entry.splitter == splitter;
+    })};
+  if(active) {
+    if(it == m_activeSplitters.end())
+      m_activeSplitters.push_back({dl, splitter});
+  }
+  else if(it != m_activeSplitters.end()) {
+    m_activeSplitters.erase(it);
+  }
+}
+
+void Context::noteDrawListSplitter(const ImDrawList *dl)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteSplitterUsed();
+  }
+}
+
+void Context::noteDrawListStampReplay(const ImDrawList *dl,
+  const DrawStampData &replayed, const ImVec2 origin,
+  const std::vector<ImTextureRef> *resolvedImages)
+{
+  if(m_activeStamps.empty() || !dl)
+    return;
+  for(DrawStampData *stamp : m_activeStamps) {
+    if(stamp->recordingDrawList() == dl)
+      stamp->noteStampReplay(replayed, origin, resolvedImages);
+  }
+}
+
+bool Context::hasActiveDrawListSplitter(const ImDrawList *dl) const
+{
+  if(m_activeSplitters.empty() || !dl)
+    return false;
+  return std::any_of(m_activeSplitters.begin(), m_activeSplitters.end(),
+    [dl](const ActiveSplitter &entry) { return entry.dl == dl; });
+}
+
 void Context::present()
 {
   // Renders and presents right away instead of at the end of the defer
@@ -281,9 +420,69 @@ void Context::present()
     endFrame(true);
 }
 
+void Context::replay() try
+{
+  // Stale frames must not move on under a frozen script: skip while REAPER's
+  // timer is held up (menus, modal dialogs, live resize) or a frame is open.
+  constexpr double MAX_TIMER_SILENCE {0.1};
+  if(!m_liveRegions || m_imgui->WithinFrameScope ||
+      Resource::secondsSinceTick() > MAX_TIMER_SILENCE)
+    return;
+
+  TempCurrent current {this};
+  ImGuiPlatformIO &pio {ImGui::GetPlatformIO()};
+
+  // A replayed frame may only bind textures that are still alive: the shared
+  // atlas or an image freed since the frame was built would dangle.
+  for(const ImTextureData *tex : pio.Textures) {
+    if(tex->Status != ImTextureStatus_OK || tex->WantDestroyNextFrame)
+      return;
+  }
+
+  m_regions->composite();
+  for(int i {1}; i < pio.Viewports.Size; ++i) { // 0 is REAPER's main window
+    ImGuiViewport *viewport {pio.Viewports[i]};
+    const ImDrawData *drawData {viewport->DrawData};
+    if((viewport->Flags & ImGuiViewportFlags_IsMinimized) ||
+        !viewport->PlatformUserData || !drawData || !drawData->Valid)
+      continue;
+
+    // A frame still waiting for the display is what the screen shows next;
+    // presenting another would block until it is out, stalling REAPER.
+    const Viewport *instance {static_cast<Viewport *>(viewport->PlatformUserData)};
+    if(!instance->canPresentNow())
+      continue;
+
+    // resized since: the frame no longer fits the drawable
+    const ImVec2 size {instance->getSize()};
+    if(size.x != drawData->DisplaySize.x || size.y != drawData->DisplaySize.y)
+      continue;
+
+    if(pio.Renderer_RenderWindow)
+      pio.Renderer_RenderWindow(viewport, nullptr);
+    if(pio.Renderer_SwapBuffers)
+      pio.Renderer_SwapBuffers(viewport, nullptr);
+  }
+  for(ImTextureData *tex : m_imgui->UserTextures) {
+    if(tex->Status == ImTextureStatus_OK)
+      tex->Updates.resize(0);
+  }
+  m_liveRegions = m_regions->live();
+}
+catch(const backend_error &e) {
+  m_liveRegions = false;
+  Error::report(this, e);
+}
+
 template<>
 void *Context::touch<void>(Resource *obj)
 {
+  if(m_lastSubresource < m_subresources.size() &&
+      m_subresources[m_lastSubresource] == obj) {
+    Subresource &sub {m_subresources[m_lastSubresource]};
+    sub.unusedFrames = 0;
+    return sub.data;
+  }
   auto it {std::find(m_subresources.begin(), m_subresources.end(), obj)};
   if(it == m_subresources.end()) {
     m_subresources.emplace_back(this, obj);
@@ -291,6 +490,7 @@ void *Context::touch<void>(Resource *obj)
   }
   else
     it->unusedFrames = 0;
+  m_lastSubresource = static_cast<size_t>(it - m_subresources.begin());
   return it->data;
 }
 
@@ -316,6 +516,31 @@ ImGuiIO &Context::IO()
   return m_imgui->IO;
 }
 
+void Context::setErrorRecovery(const bool enable)
+{
+  m_imgui->IO.ConfigErrorRecovery = true;
+  m_imgui->IO.ConfigErrorRecoveryEnableAssert = !enable;
+}
+
+void Context::recordRecoveredError(const char *message)
+{
+  if(m_recoveredCount++ == 0)
+    m_recoveredError = message ? message : "";
+}
+
+const char *Context::takeRecoveredError()
+{
+  if(m_recoveredCount == 0)
+    m_takenError.clear();
+  else if(m_recoveredCount == 1)
+    m_takenError = m_recoveredError;
+  else
+    m_takenError = gui_format::format("{} (and {} more)", m_recoveredError, m_recoveredCount - 1);
+  m_recoveredError.clear();
+  m_recoveredCount = 0;
+  return m_takenError.c_str();
+}
+
 ImGuiStyle &Context::style()
 {
   return m_imgui->Style;
@@ -338,9 +563,15 @@ bool Context::beginFrame() try
   updateSettings();
 
   ImGui::NewFrame();
+  // Preserve the binding's live scalar edits (upstream changed its default in
+  // 1.92.9). Set the base item scope without introducing an unmatched push.
+  m_imgui->ItemFlagsStack[0] |= ImGuiItemFlags_LiveEditOnInputScalar;
+  m_imgui->CurrentItemFlags = m_imgui->ItemFlagsStack[0];
+  applyTestFocus();
 
   dragSources();
   m_dockers->drawAll();
+  m_embeds->drawAll();
 
   return true;
 }
@@ -361,6 +592,7 @@ bool Context::enterFrame()
 
 bool Context::endFrame(const bool render) try
 {
+  clearDrawStampState();
   setCurrent();
 
   if(!render) {
@@ -372,8 +604,13 @@ bool Context::endFrame(const bool render) try
   updateDragDrop();
   updateSubresources();
   ImGui::Render();
+  Bitmap::holdTexturesWithoutPixels(m_imgui->PlatformIO.Textures);
   ImGui::UpdatePlatformWindows();
+  m_regions->composite(); // paints native regions into copies of the draw lists
   ImGui::RenderPlatformWindowsDefault();
+  m_liveRegions = m_regions->live();
+  if(m_liveRegions)
+    DisplayClock::request();
   cleanupTextures();
 
 #ifdef FOCUS_POLLING
@@ -420,6 +657,13 @@ void Context::updateFrameInfo()
     ImGui::SetNextFrameWantCaptureKeyboard(true);
 }
 
+void Context::setSplitterCursor(const bool vertical)
+{
+  m_splitterCursor = vertical ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS;
+  m_splitterFrame = ImGui::GetFrameCount();
+  ImGui::SetMouseCursor(m_splitterCursor);
+}
+
 void Context::updateCursor()
 {
   if(m_imgui->IO.ConfigFlags & ImGuiConfigFlags_NoMouseCursorChange)
@@ -427,7 +671,9 @@ void Context::updateCursor()
 
   // ImGui::GetMouseCursor is only valid after a frame, before Render
   // (it's reset when a new frame is started)
-  HCURSOR nativeCursor {Platform::getCursor(ImGui::GetMouseCursor())};
+  const ImGuiMouseCursor cursor {ImGui::GetMouseCursor()};
+  const bool splitter {m_splitterFrame == ImGui::GetFrameCount() && cursor == m_splitterCursor};
+  HCURSOR nativeCursor {Platform::getCursor(cursor, splitter)};
   if(m_cursor != nativeCursor)
     SetCursor(m_cursor = nativeCursor);
 }
@@ -436,6 +682,9 @@ void Context::updateMouseData()
 {
   ImGuiIO &io {m_imgui->IO};
 
+  // Injected input never warps the person's cursor, which it no longer reads.
+  if(io.WantSetMousePos && m_testInput.owns())
+    return;
   if(io.WantSetMousePos) {
     ImVec2 scaledPos {io.MousePos};
     Platform::scalePosition(&scaledPos, true);
@@ -444,6 +693,12 @@ void Context::updateMouseData()
   }
 
   ImVec2 pos {Platform::getCursorPos()};
+  if(m_testInput.owns()) {
+    if(!m_testInput.acceptRealCursor(m_imgui.get(), pos,
+        viewportUnder(pos) != nullptr, testInputClock()))
+      return;
+    updateFocus(); // the person took the context back
+  }
 #ifdef __APPLE__
   if(m_draggedFiles.empty() && !(m_stateFlags & DnD_Cancelled) &&
       !m_eventMouse.shouldPoll(m_imgui.get(), pos))
@@ -477,7 +732,7 @@ void Context::updateMouseData()
 void Context::mousePosition(ImGuiViewport *viewport, ImVec2 nativePosition)
 {
   if(!m_eventMouse.enabled() || !m_draggedFiles.empty() ||
-      m_stateFlags & DnD_Cancelled)
+      m_stateFlags & DnD_Cancelled || m_testInput.owns())
     return;
 
   const ImVec2 cursor {Platform::getCursorPos()};
@@ -491,6 +746,9 @@ void Context::mousePosition(ImGuiViewport *viewport, ImVec2 nativePosition)
 
 void Context::mouseInput(int button, const bool down)
 {
+  if(!m_testInput.acceptRealEvent(m_imgui.get(), down, testInputClock()))
+    return;
+
 #ifdef __APPLE__
   if(button == ImGuiMouseButton_Left &&
       m_stateFlags & (down ? RCE_Armed : RCE_Active)) {
@@ -522,6 +780,9 @@ void Context::mouseWheel(const bool horizontal, float delta)
   };
 #endif
 
+  if(!m_testInput.acceptRealEvent(m_imgui.get(), true, testInputClock()))
+    return;
+
   delta /= WHEEL_DELTA;
 
   if(horizontal)
@@ -532,6 +793,9 @@ void Context::mouseWheel(const bool horizontal, float delta)
 
 void Context::keyInput(ImGuiKey key, const bool down)
 {
+  if(!m_testInput.acceptRealEvent(m_imgui.get(), down, testInputClock()))
+    return;
+
 #ifdef __APPLE__
   // Preferences > Editing Behavior > Mouse >
   // Control+left-click emulates right-click
@@ -563,12 +827,16 @@ void Context::charInput(const unsigned int codepoint)
   if(codepoint < 32 || (codepoint >= 0x7f && codepoint <= 0x9f) || // control chars
       (codepoint >= 0xf700 && codepoint <= 0xf7ff)) // unicode private range
     return;
+  if(!m_testInput.acceptRealEvent(m_imgui.get(), false, testInputClock()))
+    return;
 
   m_imgui->IO.AddInputCharacter(codepoint);
 }
 
 void Context::charInputUTF16(const ImWchar16 unit)
 {
+  if(!m_testInput.acceptRealEvent(m_imgui.get(), false, testInputClock()))
+    return;
   m_imgui->IO.AddInputCharacterUTF16(unit);
 }
 
@@ -704,6 +972,7 @@ void Context::updateSubresources()
     else {
       it->data.uninstall(this);
       it = m_subresources.erase(it);
+      m_lastSubresource = 0;
     }
   }
 }
@@ -733,6 +1002,20 @@ void Context::cleanupTextures()
 
 ImGuiViewport *Context::viewportUnder(const ImVec2 nativePos) const
 {
+  // Which window is under a point is a round trip to the window server on
+  // macOS: about 0.1 ms of every frame of every context, and over 2 ms when
+  // the server is busy. A viewport can only be under a point inside its own
+  // window, so the question is asked only when one of them could be.
+  bool candidate {false};
+  // 0 is REAPER's main window
+  for(int i {1}; i < m_imgui->Viewports.Size && !candidate; ++i) {
+    const ImGuiViewport *viewport {m_imgui->Viewports[i]};
+    candidate = viewport->PlatformHandle && Platform::windowMayContainPoint(
+      static_cast<HWND>(viewport->PlatformHandle), nativePos);
+  }
+  if(!candidate)
+    return nullptr;
+
   HWND target {Platform::windowFromPoint(nativePos)};
 #ifdef __APPLE__
   target = GetParent(target);
@@ -763,6 +1046,10 @@ ImGuiViewport *Context::focusedViewport() const
 
 void Context::updateFocus()
 {
+  // Injected input keeps the focus it gave while the person works elsewhere.
+  if(m_testInput.owns())
+    return;
+
   // Don't clear focus before any windows have been opened
   // so that the first window can have it
   // (only required when polling updateFocus every frame, eg. on Linux)
@@ -828,6 +1115,83 @@ void Context::invalidateViewportsPos()
     pio.Viewports[i]->PlatformRequestMove = true;
 }
 
+ImGuiViewport *Context::viewportAt(const ImVec2 position) const
+{
+  // The topmost of this context's own windows at an ImGui position, by the
+  // order ImGui last focused them; REAPER's main window (0) is never one.
+  const ImGuiPlatformIO &pio {m_imgui->PlatformIO};
+  ImGuiViewportP *found {};
+  for(int i {1}; i < pio.Viewports.Size; ++i) {
+    auto *viewport {static_cast<ImGuiViewportP *>(pio.Viewports[i])};
+    if(viewport->Flags & ImGuiViewportFlags_IsMinimized ||
+        !viewport->GetMainRect().Contains(position))
+      continue;
+    if(!found || viewport->LastFocusedStampCount > found->LastFocusedStampCount)
+      found = viewport;
+  }
+  return found;
+}
+
+void Context::testMove(const ImVec2 position)
+{
+  const ImGuiViewport *viewport {viewportAt(position)};
+  m_testInput.move(m_imgui.get(), viewport ? viewport->ID : 0, position,
+    testInputClock());
+}
+
+void Context::testButton(const int button, const bool down)
+{
+  m_testInput.button(m_imgui.get(), button, down, testInputClock());
+}
+
+void Context::testWheel(const float horizontal, const float vertical)
+{
+  m_testInput.wheel(m_imgui.get(), horizontal, vertical, testInputClock());
+}
+
+void Context::testKey(const ImGuiKey key, const bool down)
+{
+  m_testInput.key(m_imgui.get(), key, down, testInputClock());
+}
+
+void Context::testText(const char *utf8)
+{
+  m_testInput.text(m_imgui.get(), utf8, testInputClock());
+}
+
+void Context::testFocus(const char *window)
+{
+  // Focus inside ImGui only: keys arrive through TestInject, so the person's
+  // focused application keeps the system keyboard. Applied when the next
+  // frame begins, where FocusWindow belongs.
+  m_testInput.hold(m_imgui.get(), testInputClock());
+  m_testFocus = window ? window : "";
+  m_testFocusPending = true;
+}
+
+void Context::testHold()
+{
+  m_testInput.hold(m_imgui.get(), testInputClock());
+}
+
+void Context::testRelease()
+{
+  if(!m_testInput.owns())
+    return;
+  m_testInput.release(m_imgui.get());
+  m_testFocusPending = false;
+  updateFocus(); // hand focus back to what the system says
+}
+
+void Context::applyTestFocus()
+{
+  if(!m_testFocusPending)
+    return;
+  m_testFocusPending = false;
+
+  TestInput::focus(m_imgui.get(), m_testFocus.c_str());
+}
+
 bool Context::isAnyKeyDown() const
 {
   for(const ImGuiKeyData &keyData : m_imgui->IO.KeysData) {
@@ -839,7 +1203,7 @@ bool Context::isAnyKeyDown() const
 
 std::string Context::screensetKey() const
 {
-  return std::format("nvkgui:{:0{}X}", m_id, sizeof(m_id) * 2);
+  return gui_format::format("nvkgui:{:0{}X}", m_id, sizeof(m_id) * 2);
 }
 
 LRESULT Context::screensetProc(const int action, const char *id,

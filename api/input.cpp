@@ -40,7 +40,7 @@ public:
 
       // reserved for ImGui's internal use
       static_cast<ImGuiInputTextFlags>(
-        ImGuiInputTextFlags_Multiline | ImGuiInputTextFlags_MergedItem |
+        ImGuiInputTextFlags_Multiline | ImGuiInputTextFlags_TempInput |
         ImGuiInputTextFlags_LocalizeDecimalPoint
       )
     );

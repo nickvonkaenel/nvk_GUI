@@ -11,15 +11,14 @@
 #  else
 #    include <../include/format>
 #  endif
+namespace gui_format = std;
 #else
 // removes ~30KB from release builds when FMT_HEADER_ONLY is enabled
 #  define FMT_STATIC_THOUSANDS_SEPARATOR
 #  define FMT_USE_FLOAT       0
 #  define FMT_USE_LONG_DOUBLE 0
 #  include <fmt/format.h>
-  namespace std {
-    using namespace fmt;
-  }
+namespace gui_format = fmt;
 #endif
 
 #endif

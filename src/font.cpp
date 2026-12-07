@@ -24,6 +24,11 @@
 #include <imgui/imgui_internal.h>
 #include <imgui/misc/freetype/imgui_freetype.h>
 
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+
 static void lookupFallbackFont(ImFontAtlas *atlas, ImFont *inst, const ImWchar c)
 {
   // imgui caches the result per baked font (per size per ctx)
@@ -90,10 +95,31 @@ SysFont::SysFont(const char *family, const int flags)
 {
   initPlatform();
 
-  if(auto src {resolve()})
-    m_src = std::move(*src);
-  else
+  // Resolving a family through the platform font matcher is expensive (about
+  // 7 ms on macOS, where CoreText reopens the font file to read its
+  // descriptors) and every context constructs a sans-serif SysFont, so the
+  // successful answers are kept for the process. Failures are not cached:
+  // a family installed later in the session still resolves on the next call.
+  using Key = std::pair<std::string, int>;
+  static std::map<Key, FontSource> g_resolved;
+  static std::mutex g_mutex;
+
+  Key key {m_family, m_styles};
+  {
+    std::lock_guard<std::mutex> lock {g_mutex};
+    if(const auto it {g_resolved.find(key)}; it != g_resolved.end()) {
+      m_src = it->second;
+      return;
+    }
+  }
+
+  auto src {resolve()};
+  if(!src)
     throw reascript_error {"cannot find a matching system font"};
+
+  m_src = std::move(*src);
+  std::lock_guard<std::mutex> lock {g_mutex};
+  g_resolved.emplace(std::move(key), m_src);
 }
 
 SysFont::SysFont(FontSource &&src, const int style)

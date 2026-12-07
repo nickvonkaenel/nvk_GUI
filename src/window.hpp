@@ -27,8 +27,9 @@
 #include <optional>
 #include <reaper_plugin.h>
 
-class DockerHost;
+
 class Renderer;
+typedef int ImGuiKeyChord;
 typedef int ImGuiMouseButton;
 typedef int ImGuiViewportFlags;
 
@@ -47,7 +48,7 @@ public:
   static HINSTANCE s_instance;
   static Context *contextFromHwnd(HWND);
 
-  Window(ImGuiViewport *, DockerHost * = nullptr);
+  Window(ImGuiViewport *, HostViewport * = nullptr);
   ~Window() override;
 
   // platform callbacks
@@ -58,16 +59,23 @@ public:
   bool hasFocus() const override;
   bool isMinimized() const override;
   void onChanged() override {}
+  bool canPresentNow() const override;
 
   void mouseDown(ImGuiMouseButton);
   void mouseUp(ImGuiMouseButton);
   void releaseMouse();
-  bool isDocked() const { return !!m_dockerHost; }
+  // Docked in REAPER or embedded in a foreign parent: the platform window is
+  // a child of a window we do not own, which sets its position and size.
+  bool isHosted() const { return !!m_host; }
+  bool isEmbedded() const { return m_host && !m_host->docker(); }
+  // False once the native window received WM_DESTROY, which happens without
+  // destroy() when the foreign parent of a hosted window is destroyed first.
+  bool isAlive() const { return m_hwnd && !m_nativeDestroyed; }
 
   // Hands the left-button drag in progress over to the operating system's own
   // window-move tracking, the way dragging a title bar does. Returns false and
   // leaves the drag alone when the button was not pressed on this window, the
-  // window is docked, or the platform cannot take over.
+  // window is docked or embedded, or the platform cannot take over.
   bool startMove();
 
   // m_viewport->Flags plus the always-on-top state inherited from the
@@ -77,7 +85,8 @@ public:
   const char *getSwellClass() const;
 
 protected:
-  static constexpr const auto *CLASS_NAME {TEXT("reaper_imgui_context")};
+  void releaseWheelModifiers();
+  static constexpr const auto *CLASS_NAME {TEXT("reaper_nvkgui_context")};
   static LRESULT CALLBACK proc(HWND, unsigned int, WPARAM, LPARAM);
 
   void createSwellDialog();
@@ -100,18 +109,22 @@ protected:
 private:
   static int hwndInfo(HWND, INT_PTR type);
   static int translateAccel(MSG *msg, accelerator_register_t *accel);
+  ImGuiKeyChord heldModifiers(bool fromWheelEvent);
   void updateModifiers();
+  void mouseWheel(bool horizontal, float delta);
   void transferCapture();
   void contextMenu(short x, short y);
 
-  DockerHost *m_dockerHost;
+  HostViewport *m_host;
 
   accelerator_register_t m_accel;
   PluginRegister m_accelReg;
   std::shared_ptr<PluginRegister> m_hwndInfo;
 
   int m_mouseDown;
+  ImGuiKeyChord m_wheelModifiers {};
   bool m_noFocus;
+  bool m_nativeDestroyed {};
 };
 
 #endif

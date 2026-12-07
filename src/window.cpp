@@ -30,6 +30,10 @@
 #include <imgui/imgui_internal.h>
 #include <reaper_plugin_functions.h>
 
+static constexpr ImGuiKey MODIFIER_KEYS[] {
+  ImGuiMod_Ctrl, ImGuiMod_Super, ImGuiMod_Shift, ImGuiMod_Alt,
+};
+
 #ifdef _WIN32
 #  include <windowsx.h> // GET_[XY]_LPARAM
 #else
@@ -68,7 +72,7 @@ LRESULT CALLBACK Window::proc(HWND handle, const unsigned int msg,
     SetWindowLongPtr(handle, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
     SetProp(handle, CLASS_NAME, self->m_ctx);
 
-    auto screensetKey {std::format("{}:{:0{}X}", self->m_ctx->screensetKey(),
+    auto screensetKey {gui_format::format("{}:{:0{}X}", self->m_ctx->screensetKey(),
       self->m_viewport->ID, sizeof(self->m_viewport->ID) * 2)};
     screenset_registerNew(screensetKey.data(), screensetProc, handle);
   }
@@ -107,6 +111,7 @@ LRESULT CALLBACK Window::proc(HWND handle, const unsigned int msg,
     self->contextMenu(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
     break;
   case WM_DESTROY:
+    self->m_nativeDestroyed = true;
     RemoveProp(handle, CLASS_NAME);
     screenset_unregisterByParam(handle);
     // Disable message passing to the derived class (not available at this point)
@@ -124,7 +129,7 @@ LRESULT CALLBACK Window::proc(HWND handle, const unsigned int msg,
 #ifndef GET_WHEEL_DELTA_WPARAM
 #  define GET_WHEEL_DELTA_WPARAM GET_Y_LPARAM
 #endif
-    self->m_ctx->mouseWheel(msg == WM_MOUSEHWHEEL, GET_WHEEL_DELTA_WPARAM(wParam));
+    self->mouseWheel(msg == WM_MOUSEHWHEEL, GET_WHEEL_DELTA_WPARAM(wParam));
     return 0;
   case WM_SETCURSOR:
     if(LOWORD(lParam) == HTCLIENT) {
@@ -171,8 +176,8 @@ LRESULT CALLBACK Window::proc(HWND handle, const unsigned int msg,
   return DefWindowProc(handle, msg, wParam, lParam);
 }
 
-Window::Window(ImGuiViewport *viewport, DockerHost *dockerHost)
-  : Viewport {viewport}, m_dockerHost {dockerHost},
+Window::Window(ImGuiViewport *viewport, HostViewport *host)
+  : Viewport {viewport}, m_host {host},
     m_accel {&translateAccel, true, this},
     m_accelReg {"-accelerator", &m_accel},
     m_mouseDown {0}, m_noFocus {false}
@@ -202,13 +207,16 @@ Window::~Window()
 
 void Window::destroy()
 {
-  DestroyWindow(m_hwnd);
+  // A hosted window goes away with its parent when that parent is destroyed
+  // first. Destroying it a second time is unsafe on SWELL.
+  if(!m_nativeDestroyed)
+    DestroyWindow(m_hwnd);
   m_hwnd = nullptr;
 }
 
 void Window::show()
 {
-  if(isDocked())
+  if(isHosted())
     return;
 
   // HACK: Undo this weird thing ImGui does right before calling ShowWindow
@@ -290,7 +298,7 @@ void Window::mouseUp(const ImGuiMouseButton btn)
 
 bool Window::startMove()
 {
-  if(isDocked() || !(m_mouseDown & (1 << ImGuiMouseButton_Left)))
+  if(isHosted() || !(m_mouseDown & (1 << ImGuiMouseButton_Left)))
     return false;
   return platformStartMove();
 }
@@ -326,7 +334,7 @@ void Window::transferCapture()
     // before all buttons are released
     Window *window;
     Viewport *instance {static_cast<Viewport *>(viewport->PlatformUserData)};
-    if(DockerHost *host {dynamic_cast<DockerHost *>(instance)})
+    if(HostViewport *host {dynamic_cast<HostViewport *>(instance)})
       window = host->window();
     else
       window = dynamic_cast<Window *>(instance);
@@ -338,7 +346,7 @@ void Window::transferCapture()
 }
 
 #ifndef __APPLE__
-void Window::updateModifiers()
+ImGuiKeyChord Window::heldModifiers(bool)
 {
   struct Modifiers { int vkey; ImGuiKey key; };
   constexpr Modifiers modifiers[] {
@@ -348,12 +356,48 @@ void Window::updateModifiers()
     {VK_MENU,    ImGuiMod_Alt  },
   };
 
+  ImGuiKeyChord held {};
   for(const auto &modifier : modifiers) {
     if(GetAsyncKeyState(modifier.vkey) & 0x8000)
-      m_ctx->keyInput(modifier.key, true);
+      held |= modifier.key;
   }
+  return held;
 }
 #endif
+
+void Window::updateModifiers()
+{
+  const ImGuiKeyChord held {heldModifiers(false)};
+  for(const ImGuiKey modifier : MODIFIER_KEYS) {
+    if(held & modifier)
+      m_ctx->keyInput(modifier, true);
+  }
+}
+
+void Window::mouseWheel(const bool horizontal, const float delta)
+{
+  // The wheel goes to the window under the cursor but the keyboard goes to the
+  // focused one, so a modified wheel over an unfocused window would otherwise
+  // reach the script as a plain wheel.
+  const ImGuiKeyChord held {heldModifiers(true)};
+  for(const ImGuiKey modifier : MODIFIER_KEYS)
+    m_ctx->keyInput(modifier, (held & modifier) != 0);
+  m_ctx->mouseWheel(horizontal, delta);
+  m_wheelModifiers |= held;
+}
+
+void Window::releaseWheelModifiers()
+{
+  // No key up reaches this window when the key is let go while another has focus
+  if(!m_wheelModifiers)
+    return;
+  const ImGuiKeyChord held {heldModifiers(false)};
+  for(const ImGuiKey modifier : MODIFIER_KEYS) {
+    if((m_wheelModifiers & modifier) && !(held & modifier))
+      m_ctx->keyInput(modifier, false);
+  }
+  m_wheelModifiers &= held;
+}
 
 #ifndef _WIN32
 void Window::createSwellDialog()
@@ -374,6 +418,11 @@ const char *Window::getSwellClass() const
   return m_ctx->IO().WantCaptureKeyboard ? "Lua_LICE_gfx_standalone" : CLASS_NAME;
 }
 #endif
+
+bool Window::canPresentNow() const
+{
+  return m_renderer && m_renderer->canPresentNow();
+}
 
 ImGuiViewportFlags Window::effectiveFlags() const
 {
@@ -401,6 +450,15 @@ ImGuiViewportFlags Window::effectiveFlags() const
     }
     parentId = parent->ParentViewportId;
   }
+
+  // Nothing stays above a modal dialog REAPER is showing (missing media while
+  // loading a project, for example): the user could not reach it. Only windows
+  // asking to be on top pay for the check.
+  constexpr ImGuiViewportFlags onTop
+    {ImGuiViewportFlags {ImGuiViewportFlags_TopMost} |
+      ReaImGuiViewportFlags_AlwaysOnTop}; // two enums: GCC refuses mixing them
+  if((flags & onTop) && Platform::modalActive())
+    flags &= ~onTop;
 
   return flags;
 }
@@ -467,12 +525,17 @@ void Window::contextMenu(const short x, const short y)
   if(x == -1 && y == -1)
     return;
 
+  // An embedded window belongs to its parent: it cannot be closed, docked
+  // or undocked from here.
+  if(isEmbedded())
+    return;
+
   enum Action { NoOp = 0, Close, Undock, SetDock };
   Menu menu;
 
   if(m_ctx->IO().ConfigFlags & ImGuiConfigFlags_DockingEnable) {
     const ReaDockID currentDockId
-      {m_dockerHost ? m_dockerHost->docker()->id() : -1};
+      {m_host ? m_host->docker()->id() : -1};
 
     Menu setDockMenu {menu.addMenu("Move to docker")};
     for(size_t id {}; id < DockerList::DOCKER_COUNT; ++id) {
@@ -489,7 +552,7 @@ void Window::contextMenu(const short x, const short y)
       setDockMenu.addItem(label, cmd, flags);
     }
 
-    if(m_dockerHost)
+    if(m_host)
       menu.addItem("Undock", Undock);
   }
 
@@ -504,13 +567,13 @@ void Window::contextMenu(const short x, const short y)
     break;
   case Undock:
     m_ctx->setCurrent();
-    m_dockerHost->docker()->reset();
+    m_host->docker()->reset();
     break;
   default:
     m_ctx->setCurrent();
     Docker *target {m_ctx->dockers().findById(cmd - SetDock)};
-    if(m_dockerHost)
-      m_dockerHost->docker()->moveTo(target);
+    if(m_host)
+      m_host->docker()->moveTo(target);
     else
       target->hostViewport(m_viewport);
     break;

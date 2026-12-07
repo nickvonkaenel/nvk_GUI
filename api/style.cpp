@@ -60,23 +60,32 @@ static constexpr StyleFields<float, ImVec2> g_styleVars[] {
   STYLEVAR(CellPadding),
   STYLEVAR(ScrollbarSize),
   STYLEVAR(ScrollbarRounding),
+  STYLEVAR(ScrollbarPadding),
   STYLEVAR(GrabMinSize),
   STYLEVAR(GrabRounding),
+  STYLEVAR(ImageRounding),
   STYLEVAR(ImageBorderSize),
   STYLEVAR(TabRounding),
   STYLEVAR(TabBorderSize),
+  STYLEVAR(TabMinWidthBase),
+  STYLEVAR(TabMinWidthShrink),
   STYLEVAR(TabBarBorderSize),
   STYLEVAR(TabBarOverlineSize),
   STYLEVAR(TableAngledHeadersAngle),
   STYLEVAR(TableAngledHeadersTextAlign),
   STYLEVAR(TreeLinesSize),
   STYLEVAR(TreeLinesRounding),
+  STYLEVAR(MenuItemRounding),
+  STYLEVAR(SelectableRounding),
+  STYLEVAR(DragDropTargetRounding),
   STYLEVAR(ButtonTextAlign),
   STYLEVAR(SelectableTextAlign),
+  STYLEVAR(SeparatorSize),
   STYLEVAR(SeparatorTextBorderSize),
   STYLEVAR(SeparatorTextAlign),
   STYLEVAR(SeparatorTextPadding),
   STYLEVAR(DockingSeparatorSize),
+  STYLEVAR(ButtonBorderSize),
 };
 
 static_assert(std::size(g_styleVars) == ImGuiStyleVar_COUNT);
@@ -289,6 +298,11 @@ Defaults to (0.0, 0.5) (left aligned, center).)");
 API_ENUM(0_8_4, StyleVar_SeparatorTextPadding,
 R"(Horizontal offset of text from each edge of the separator + spacing on other
 axis. Generally small values. .y is recommended to be == StyleVar_FramePadding.y.)");
+API_ENUM(0_10, StyleVar_ButtonBorderSize,
+R"(Thickness of a border around buttons only, drawn in Col_ButtonBorder.
+Generally set to 0.0 or 1.0. Ignored while StyleVar_FrameBorderSize is above 0,
+which already draws a border around buttons, and for a button whose Col_Button
+is fully transparent, such as a text or icon button.)");
 
 API_SUBSECTION("Colors");
 
@@ -446,6 +460,8 @@ API_ENUM(0_1, Col_NavWindowingDimBg,
   "Darken/colorize entire screen behind the CTRL+TAB window list, when active.");
 API_ENUM(0_1, Col_ModalWindowDimBg,
   "Darken/colorize entire screen behind a modal window, when one is active.");
+API_ENUM(0_10, Col_ButtonBorder,
+  "Button border, drawn when StyleVar_ButtonBorderSize is above 0.");
 
 API_SUBSECTION("Batch",
 R"(Applying a whole theme one call at a time costs one script/extension boundary

@@ -23,6 +23,7 @@
 #  include "event_mouse.hpp"
 #endif
 #include "resource.hpp"
+#include "test_input.hpp"
 
 #include <chrono>
 #include <memory>
@@ -38,9 +39,12 @@
 #endif
 
 class DockerList;
+class EmbedList;
+class DrawStampData;
 class Font;
 class RendererFactory;
 struct Subresource;
+namespace NativeRegion { class Compositor; }
 
 enum ConfigFlags {
   ReaImGuiConfigFlags_NoSavedSettings = 1<<20,
@@ -64,6 +68,9 @@ public:
   int userConfigFlags() const;
   void setUserConfigFlags(int);
   void setFrameCallback(FrameCallback cb) { m_frameCallback = cb; }
+  // Repaints this context's windows with fresh native region paint between
+  // script frames, if any region reported live content (DisplayClock).
+  void replay();
   void attach(Resource *);
   void detach(Resource *);
   bool isAttached(Resource *) const;
@@ -72,6 +79,23 @@ public:
   template<typename T>
   T *touch(Resource *r) { return static_cast<T *>(touch<void>(r)); }
   ImTextureData *createTexture();
+
+  std::vector<ImVec2> &drawPoints() { return m_drawPoints; }
+
+  // nvk_GUI: per-frame draw-stamp recording hooks (empty outside recording).
+  void beginDrawStamp(DrawStampData *);
+  void endDrawStamp(DrawStampData *);
+  void noteDrawListClipPush(const ImDrawList *, ImVec2 min, ImVec2 max, bool intersect);
+  void noteDrawListClipPop(const ImDrawList *);
+  void noteDrawListText(const ImDrawList *, ImVec2 pos, float fontSize,
+    const char *text, int vtxBefore, int vtxAfter);
+  void noteDrawListImage(const ImDrawList *, void *handle, unsigned int uniqId,
+    ImTextureRef texRef);
+  void setDrawListSplitterActive(const ImDrawList *, const void *splitter, bool active);
+  void noteDrawListSplitter(const ImDrawList *);
+  void noteDrawListStampReplay(const ImDrawList *, const DrawStampData &, ImVec2 origin,
+    const std::vector<ImTextureRef> *resolvedImages = nullptr);
+  bool hasActiveDrawListSplitter(const ImDrawList *) const;
 
   // api helpers
   void setCurrent();
@@ -95,8 +119,28 @@ public:
   void invalidateViewportsPos();
 
   ImGuiIO &IO();
+
+  // nvk_GUI: with error recovery on, ImGui's recoverable errors are kept here
+  // instead of ending the context. The first message waits until taken.
+  void setErrorRecovery(bool enable);
+  void recordRecoveredError(const char *message);
+  const char *takeRecoveredError();
+
+  // nvk_GUI: synthetic input queued by a script (TestInject), in ImGui
+  // coordinates. See TestInput for how it shares the context with real input.
+  void testMove(ImVec2 position);
+  void testButton(int button, bool down);
+  void testWheel(float horizontal, float vertical);
+  void testKey(ImGuiKey key, bool down);
+  void testText(const char *utf8);
+  void testFocus(const char *window);
+  void testHold();
+  void testRelease();
+
   ImGuiStyle &style();
   DockerList &dockers() { return *m_dockers; }
+  EmbedList &embeds() { return *m_embeds; }
+  void setSplitterCursor(bool vertical);
   HCURSOR cursor() const { return m_cursor; }
   ImGuiContext *imgui() const { return m_imgui.get(); }
   RendererFactory *rendererFactory() const { return m_rendererFactory.get(); }
@@ -110,6 +154,17 @@ protected:
   bool heartbeat() override;
 
 private:
+  struct ActiveSplitter {
+    const ImDrawList *dl;
+    const void *splitter;
+  };
+  void clearDrawStampState();
+
+  std::vector<ImVec2> m_drawPoints;
+  std::vector<DrawStampData *> m_activeStamps;
+  std::vector<ActiveSplitter> m_activeSplitters;
+  std::string m_recoveredError, m_takenError;
+  unsigned int m_recoveredCount {};
   static LRESULT screensetProc(const int action, const char *id,
     void *user, void *param, int paramSize);
 
@@ -126,6 +181,8 @@ private:
 
   ImGuiViewport *viewportUnder(ImVec2) const;
   ImGuiViewport *focusedViewport() const;
+  ImGuiViewport *viewportAt(ImVec2) const;
+  void applyTestFocus();
   void dragSources();
   void clearFocus();
   bool isAnyKeyDown() const;
@@ -137,20 +194,29 @@ private:
 #ifdef __APPLE__
   EventMouseInput m_eventMouse;
 #endif
+  TestInput m_testInput;
+  std::string m_testFocus;
+  bool m_testFocusPending {};
   char m_stateFlags;
   HCURSOR m_cursor;
+  int m_splitterFrame {-1};
+  ImGuiMouseCursor m_splitterCursor {ImGuiMouseCursor_None};
   FrameCallback m_frameCallback;
   std::chrono::time_point<std::chrono::steady_clock> m_lastFrame; // monotonic
   std::vector<std::string> m_draggedFiles;
   FlatSet<Resource *> m_attachments;
   std::vector<Subresource> m_subresources;
+  size_t m_lastSubresource {};
   std::string m_name, m_iniFilename;
 
   struct ContextDeleter { void operator()(ImGuiContext *); };
   std::unique_ptr<ImGuiContext, ContextDeleter> m_imgui;
   std::unique_ptr<DockerList> m_dockers;
+  std::unique_ptr<EmbedList> m_embeds;
   std::unique_ptr<RendererFactory> m_rendererFactory;
   Font *m_font;
+  std::unique_ptr<NativeRegion::Compositor> m_regions;
+  bool m_liveRegions {};
 };
 
 template<> void *Context::touch(Resource *);

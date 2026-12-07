@@ -7,3 +7,5 @@ option('examples', type: 'feature', value: 'disabled',
   description: 'Build example plugins')
 option('tests', type: 'feature', value: 'enabled',
   description: 'Build the test suite')
+option('d3d_shader_stub', type: 'boolean', value: false,
+  description: 'Emit placeholder Direct3D shaders (compile checks without D3DCompiler only; the library cannot draw)')

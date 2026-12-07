@@ -26,6 +26,7 @@
 #include "win32_droptarget.hpp"
 #include "win32_unicode.hpp"
 
+#include <cmath>
 #include <reaper_plugin_secrets.h>
 #include <shellscalingapi.h> // GetDpiForMonitor
 #define GetThemeColor Win32_GetThemeColor // solve conflict with REAPER API
@@ -86,7 +87,7 @@ void Win32Window::updateStyles()
 {
   m_style = WS_POPUP; // fix AttachWindowTopmostButton when a titlebar is shown
   m_exStyle = WS_EX_ACCEPTFILES;
-  if(!isDocked())
+  if(!isHosted())
     m_exStyle |= WS_EX_LAYERED;
 
   if(!(m_viewport->Flags & ImGuiViewportFlags_NoDecoration)) {
@@ -99,7 +100,7 @@ void Win32Window::updateStyles()
   if(m_viewport->Flags & ImGuiViewportFlags_NoTaskBarIcon)
     m_exStyle |= WS_EX_TOOLWINDOW;
 
-  if(m_viewport->Flags & ImGuiViewportFlags_TopMost)
+  if(effectiveFlags() & ImGuiViewportFlags_TopMost)
     m_exStyle |= WS_EX_TOPMOST;
 
   if(m_viewport->Flags & ImGuiViewportFlags_NoInputs)
@@ -132,8 +133,8 @@ Win32Window::Class::~Class()
   UnregisterClass(CLASS_NAME, Win32Window::s_instance);
 }
 
-Win32Window::Win32Window(ImGuiViewport *viewport, DockerHost *dockerHost)
-  : Window {viewport, dockerHost}
+Win32Window::Win32Window(ImGuiViewport *viewport, HostViewport *host)
+  : Window {viewport, host}
 {
 }
 
@@ -216,8 +217,8 @@ RECT Win32Window::scaledWindowRect(ImVec2 pos, ImVec2 size) const
   RECT rect;
   rect.left = pos.x;
   rect.top  = pos.y;
-  rect.right  = rect.left + (size.x * scale);
-  rect.bottom = rect.top  + (size.y * scale);
+  rect.right  = rect.left + std::lround(size.x * scale);
+  rect.bottom = rect.top  + std::lround(size.y * scale);
 
   // Windows 10 Anniversary Update (1607) and newer
   static FuncImport<decltype(AdjustWindowRectExForDpi)>
@@ -234,10 +235,10 @@ RECT Win32Window::scaledWindowRect(ImVec2 pos, ImVec2 size) const
 
 void Win32Window::show()
 {
-  if(!isDocked() && !(m_viewport->Flags & ImGuiViewportFlags_NoDecoration))
+  if(!isHosted() && !(m_viewport->Flags & ImGuiViewportFlags_NoDecoration))
     AttachWindowTopmostButton(m_hwnd);
 
-  if(isDocked())
+  if(isHosted())
     Window::show();
   else {
     // prevent ShowWindow from bringing the parent window to the front
@@ -258,7 +259,7 @@ void Win32Window::show()
   // defer callback) deterministically reach the script instead of falling
   // through to REAPER's main window. Same-process, so no
   // SetForegroundWindow restrictions apply.
-  if(!isDocked() && !(m_viewport->Flags & ImGuiViewportFlags_NoFocusOnAppearing))
+  if(!isHosted() && !(m_viewport->Flags & ImGuiViewportFlags_NoFocusOnAppearing))
     setFocus();
 }
 
@@ -278,6 +279,22 @@ void Win32Window::setSize(const ImVec2 size)
     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
 }
 
+ImVec2 Win32Window::getSize() const
+{
+  ImVec2 size {Viewport::getSize()};
+  if(!isHosted()) {
+    // A focus or move notification can re-query the client size without resizing it.
+    // Keep each requested extent while it still describes the same physical pixels.
+    const float scale {m_viewport->DpiScale};
+    const ImVec2 requested {m_viewport->Size};
+    if(std::lround(size.x * scale) == std::lround(requested.x * scale))
+      size.x = requested.x;
+    if(std::lround(size.y * scale) == std::lround(requested.y * scale))
+      size.y = requested.y;
+  }
+  return size;
+}
+
 void Win32Window::setTitle(const char *title)
 {
   SetWindowText(m_hwnd, widen(title).c_str());
@@ -290,9 +307,10 @@ void Win32Window::setAlpha(const float alpha)
 
 void Win32Window::update()
 {
+  releaseWheelModifiers();
   unstuckModifiers();
 
-  if(isDocked())
+  if(isHosted())
     return;
 
   const DWORD prevStyle {m_style}, prevExStyle {m_exStyle};
@@ -324,6 +342,15 @@ void Win32Window::update()
     SetWindowPos(m_hwnd, insertAfter, rect.left, rect.top,
       rect.right - rect.left, rect.bottom - rect.top, flags);
     m_viewport->PlatformRequestMove = m_viewport->PlatformRequestResize = true;
+
+    // HWND_NOTOPMOST still leaves this window above the modal dialog that
+    // made it give up topmost; put the dialog back in front.
+    if(insertAfter == HWND_NOTOPMOST && Platform::modalActive()) {
+      HWND main {GetMainHwnd()}, dialog {GetLastActivePopup(main)};
+      if(dialog && dialog != main && dialog != m_hwnd)
+        SetWindowPos(dialog, HWND_TOP, 0, 0, 0, 0,
+          SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    }
   }
 }
 
@@ -449,6 +476,10 @@ std::optional<LRESULT> Win32Window::handleMessage
     return 0;
   case WM_DESTROY:
     RevokeDragDrop(m_hwnd);
+    break;
+  case WM_PAINT: // Windows asks for what it may have lost: present it again
+    if(m_renderer)
+      m_renderer->invalidate();
     break;
   }
 

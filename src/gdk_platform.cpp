@@ -21,6 +21,7 @@
 
 #include <gdk/gdk.h>
 #include <imgui/imgui.h>
+#include <reaper_plugin_functions.h>
 
 // using RegisterClipboardFormat instead of CF_TEXT for compatibility with REAPER v5
 // (prior to WDL commit 0f77b72adf1cdbe98fd56feb41eb097a8fac5681)
@@ -65,9 +66,9 @@ void Platform::install()
   pio.Platform_SetClipboardTextFn = &setClipboardText;
 }
 
-Window *Platform::createWindow(ImGuiViewport *viewport, DockerHost *dockerHost)
+Window *Platform::createWindow(ImGuiViewport *viewport, HostViewport *host)
 {
-  return new GDKWindow {viewport, dockerHost};
+  return new GDKWindow {viewport, host};
 }
 
 void Platform::updateMonitors()
@@ -106,6 +107,16 @@ void Platform::updateMonitors()
     else
       pio.Monitors.push_back(imguiMonitor);
   }
+}
+
+bool Platform::windowMayContainPoint(HWND, ImVec2)
+{
+  return true; // windowFromPoint is answered locally here, so it is always asked
+}
+
+void Platform::windowsChanged()
+{
+  // windowFromPoint is answered locally here, so nothing is kept
 }
 
 HWND Platform::windowFromPoint(const ImVec2 nativePoint)
@@ -157,7 +168,7 @@ float Platform::scaleForWindow(HWND hwnd)
   return GDKWindow::globalScaleFactor();
 }
 
-HCURSOR Platform::getCursor(const ImGuiMouseCursor cur)
+HCURSOR Platform::getCursor(const ImGuiMouseCursor cur, bool)
 {
   struct Cursor {
     Cursor(const char *type)
@@ -190,8 +201,22 @@ void Platform::releaseCapture()
   ReleaseCapture();
 }
 
+bool Platform::modalActive()
+{
+  // A modal dialog disables the window that owns it (REAPER's main window).
+  HWND main {GetMainHwnd()};
+  return main && !IsWindowEnabled(main);
+}
+
 bool Platform::isAppActive()
 {
   // Always-on-top windows only behave like TopMost ones on this platform.
   return true;
+}
+
+bool Platform::currentMonitors(std::vector<WindowRescue::Monitor> *, size_t *)
+{
+  // Not verified that GDK geometry scaled by one global factor matches window
+  // positions on every monitor. Unsupported until it is.
+  return false;
 }

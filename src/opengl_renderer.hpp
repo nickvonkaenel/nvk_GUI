@@ -20,10 +20,10 @@
 
 #include "renderer.hpp"
 
-#include <array>
-#include <vector>
+#include <imgui/imgui.h>
 
-struct ImTextureData;
+#include <array>
+#include <unordered_map>
 
 class OpenGLRenderer : public Renderer {
 public:
@@ -38,21 +38,26 @@ protected:
   void render(bool flip);
 
   struct Shared {
+    // One GL texture this block holds for one ImGui texture. A block can only
+    // ever release what it holds, which is what keeps SharedTex::refCount true.
     struct LocalTex {
       unsigned int id, version;
+      ImTextureData *owner;
     };
 
     Shared();
+    ~Shared();
     void setup();
     void teardown();
     void processTexture(ImTextureData *);
-    void createTexture(LocalTex &, ImTextureData *);
+    void createTexture(ImTextureData *);
     void updateTexture(LocalTex &, ImTextureData *);
-    void deleteTexture(ImTextureData *);
+    void releaseTexture(ImTextureData *);
+    unsigned int glName(ImTextureID) const;
 
     unsigned int m_setupCount;
     unsigned int m_program;
-    std::vector<LocalTex> m_textures;
+    std::unordered_map<ImTextureID, LocalTex> m_textures; // keyed by TexID
     std::array<unsigned int, 5> m_locations;
     std::shared_ptr<void> m_platform;
   };

@@ -12,6 +12,11 @@ struct Context {
   ImGuiContext *imgui() const { return value; }
 };
 
+namespace Platform { bool modalActive(); }
+static bool g_modal;
+static int g_modalChecks;
+bool Platform::modalActive() { ++g_modalChecks; return g_modal; }
+
 struct Window {
   Context *m_ctx;
   ImGuiViewport *m_viewport;
@@ -57,6 +62,24 @@ int main(int argc, char **argv)
     "grandparent always-on-top was not inherited");
   parent->ParentViewportId = parent->ID;
   passed &= check(window.effectiveFlags() == child.Flags, "cycle changed flags");
+  // A window that is not on top never asks whether a modal dialog is open.
+  parent->ParentViewportId = 0;
+  g_modal = true;
+  g_modalChecks = 0;
+  passed &= check(window.effectiveFlags() == child.Flags, "modal changed a plain window");
+  passed &= check(g_modalChecks == 0, "a plain window checked for a modal dialog");
+  g_modal = false;
+  // A modal dialog REAPER shows takes both always-on-top levels away, inherited or not.
+  child.Flags |= ImGuiViewportFlags_TopMost;
+  parent->ParentViewportId = owner->Viewports[0]->ID;
+  g_modal = true;
+  passed &= check(!(window.effectiveFlags() &
+    (ImGuiViewportFlags_TopMost | ReaImGuiViewportFlags_AlwaysOnTop)),
+    "a modal dialog left the window on top");
+  g_modal = false;
+  passed &= check((window.effectiveFlags() & ImGuiViewportFlags_TopMost) &&
+    (window.effectiveFlags() & ReaImGuiViewportFlags_AlwaysOnTop),
+    "closing the modal dialog did not restore on-top flags");
   ImGui::DestroyContext(other);
   ImGui::DestroyContext(owner);
   return passed ? 0 : 1;

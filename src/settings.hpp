@@ -39,6 +39,7 @@ namespace Settings {
                NavCaptureKbd, NavCurAlways, NavMoveMouse;
   SETTING const RendererType *Renderer;
   SETTING bool ForceSoftware;
+  SETTING int TimerRate; // Hz, 0 = REAPER default (see timer_rate.hpp)
 #ifdef __APPLE__
   // Hidden local opt-in, read once at extension startup.
   SETTING bool DevAutomationInput;

@@ -64,6 +64,7 @@ static bool isAlwaysOnTop(NSWindow *window)
   if(CocoaInject::isTarget(self) && isAlwaysOnTop(self))
     level = std::max<NSInteger>(level, NSFloatingWindowLevel);
   [super setLevel:level];
+  Platform::windowsChanged(); // a level moves the window among the others
 }
 @end
 
@@ -102,8 +103,8 @@ static void setAlwaysOnTop(NSWindow *window, const bool alwaysOnTop)
     send(owner, resetLevels);
 }
 
-CocoaWindow::CocoaWindow(ImGuiViewport *viewport, DockerHost *dockerHost)
-  : Window {viewport, dockerHost}
+CocoaWindow::CocoaWindow(ImGuiViewport *viewport, HostViewport *host)
+  : Window {viewport, host}
 {
 }
 
@@ -131,7 +132,7 @@ void CocoaWindow::create()
     throw;
   }
 
-  if(!isDocked()) {
+  if(!isHosted()) {
     CocoaInject::inject([SWELLWindowOverride class], window);
 
     // enable transparency
@@ -157,7 +158,7 @@ void CocoaWindow::show()
   // focus synchronously so that keys typed right after the window is
   // created (eg. via Present during the script's first defer callback)
   // reach the script instead of falling through to REAPER's main window.
-  if(!isDocked() && !(m_viewport->Flags & ImGuiViewportFlags_NoFocusOnAppearing))
+  if(!isHosted() && !(m_viewport->Flags & ImGuiViewportFlags_NoFocusOnAppearing))
     setFocus();
 }
 
@@ -217,6 +218,7 @@ void CocoaWindow::setAlpha(const float alpha)
 
 void CocoaWindow::update()
 {
+  releaseWheelModifiers();
   // restore keyboard focus to the input view when switching to our docker tab
   static bool no_wm_setfocus {atof(GetAppVersion()) < 6.53};
   if(no_wm_setfocus && GetFocus() == m_hwnd)
@@ -229,7 +231,7 @@ void CocoaWindow::update()
     m_previousScale = m_viewport->DpiScale;
   }
 
-  if(isDocked())
+  if(isHosted())
     return;
 
   const ImGuiViewportFlags flags {effectiveFlags()};
@@ -267,7 +269,7 @@ void CocoaWindow::update()
     //
     // 0=normal/1=topmost as observed via a breakpoint when clicking on
     // AttachWindowTopmostButton's thumbstack button.
-    const bool topmost {(m_viewport->Flags & ImGuiViewportFlags_TopMost) != 0};
+    const bool topmost {(flags & ImGuiViewportFlags_TopMost) != 0};
     SWELL_SetWindowWantRaiseAmt(m_hwnd, topmost);
   }
 
@@ -283,12 +285,23 @@ void CocoaWindow::update()
     const bool hitTestTransparent
       {(m_viewport->Flags & ImGuiViewportFlags_NoInputs) != 0};
     [window setIgnoresMouseEvents:hitTestTransparent];
+    Platform::windowsChanged(); // the window under the pointer may be another now
   }
 }
 
 float CocoaWindow::scaleFactor() const
 {
-  return [[m_view window] backingScaleFactor];
+  // Dear ImGui asks every frame and asserts on an answer that is not a scale.
+  // A view has no window to ask while it is between two of them, and m_view
+  // is gone once a foreign parent took the native window down with it: the
+  // viewport then keeps the scale it had.
+  NSWindow *window {isAlive() ? [m_view window] : nil};
+  const float scale {window ? static_cast<float>([window backingScaleFactor]) : 0.f};
+  if(scale > 0.f)
+    return scale;
+  if(m_viewport->DpiScale > 0.f)
+    return m_viewport->DpiScale;
+  return Platform::scaleForWindow(nullptr);
 }
 
 void CocoaWindow::setIME(ImGuiPlatformImeData *data)
@@ -372,11 +385,11 @@ bool CocoaWindow::platformStartMove()
   return false;
 }
 
-void Window::updateModifiers()
+ImGuiKeyChord Window::heldModifiers(const bool fromWheelEvent)
 {
   // SWELL's GetAsyncKeyState omits Ctrl when right-click emulation is enabled
 
-  struct Modifiers { int vkey; ImGuiKey key; };
+  struct Modifiers { CGEventFlags flag; ImGuiKey key; };
   constexpr Modifiers modifiers[] {
     {kCGEventFlagMaskControl,   ImGuiMod_Ctrl },
     {kCGEventFlagMaskCommand,   ImGuiMod_Super},
@@ -384,11 +397,17 @@ void Window::updateModifiers()
     {kCGEventFlagMaskAlternate, ImGuiMod_Alt  },
   };
 
-  const CGEventFlags state
-    {CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)};
+  // A wheel event carries the modifiers held when it happened. It stays
+  // NSApp's current event afterwards, so read it only while handling the wheel.
+  NSEvent *event {[NSApp currentEvent]};
+  const CGEventFlags state {fromWheelEvent && event.type == NSEventTypeScrollWheel
+    ? static_cast<CGEventFlags>(event.modifierFlags)
+    : CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)};
 
+  ImGuiKeyChord held {};
   for(const auto &modifier : modifiers) {
-    if(state & modifier.vkey)
-      m_ctx->keyInput(modifier.key, true);
+    if(state & modifier.flag)
+      held |= modifier.key;
   }
+  return held;
 }

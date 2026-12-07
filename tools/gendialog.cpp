@@ -665,6 +665,13 @@ int main()
       }},
       Spacing {},
 
+      HLayout {Align::Middle, {
+        Text {IDC_TIMERRATETXT, "", 98},
+        ComboBox {IDC_TIMERRATE, 72},
+        Text {IDC_TIMERRATESTATUS, ""},
+      }},
+      Spacing {},
+
       Dummy {0, 0},
 
       HLayout {Align::End, {

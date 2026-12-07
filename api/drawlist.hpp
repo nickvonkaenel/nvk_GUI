@@ -22,6 +22,7 @@
 
 #include "../src/resource_proxy.hpp"
 #include "../src/context.hpp"
+#include "../src/draw_stamp.hpp"
 
 struct DrawListProxy : ResourceProxy<DrawListProxy, Context, ImDrawList> {
   template<Key KeyValue, auto GetterFunc>
@@ -49,7 +50,10 @@ API_REGISTER_TYPE(DrawListProxy*, "NvkGui_DrawList*");
 class DrawListSplitter : public Resource {
 public:
   DrawListSplitter(DrawListProxy *);
-  ImDrawList *drawList() const;
+  ~DrawListSplitter() override;
+  ImDrawList *drawList(Context **ctxOut = nullptr) const;
+  Context *context() const;
+  ImDrawList *lastList() const { return m_lastList; }
   ImDrawListSplitter *operator->();
 
   bool attachable(const Context *) const override { return true; }
@@ -59,10 +63,33 @@ protected:
 
 private:
   DrawListProxy *m_drawlist;
+  Context *m_ctx {};
   ImDrawList *m_lastList;
   ImDrawListSplitter m_splitter;
 };
 
 API_REGISTER_OBJECT_TYPE(DrawListSplitter);
+
+class DrawStamp : public Resource {
+public:
+  DrawStamp() = default;
+  ~DrawStamp() override;
+  DrawStampData &data() { return m_data; }
+  const DrawStampData &data() const { return m_data; }
+
+  void beginRecording(Context *ctx, ImDrawList *dl, ImVec2 origin);
+  bool endRecording(Context *ctx, ImDrawList *dl);
+  void clearRecording();
+
+  bool attachable(const Context *) const override { return true; }
+
+private:
+  void detachRecordingContext();
+
+  DrawStampData m_data;
+  Context *m_recordingCtx {};
+};
+
+API_REGISTER_OBJECT_TYPE(DrawStamp);
 
 #endif

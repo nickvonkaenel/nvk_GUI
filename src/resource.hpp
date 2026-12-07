@@ -19,6 +19,7 @@
 #define REAIMGUI_RESOURCE_HPP
 
 #include <cassert>
+#include <typeinfo>
 
 #include "../api/types.hpp"
 #include "flat_set.hpp"
@@ -85,6 +86,9 @@ public:
 
   static void destroyAll();
   static void bypassGCCheckOnce();
+  // seconds since REAPER's timer last ran an unblocked tick (infinite before
+  // the first): a stalled timer means a menu, modal dialog or live resize
+  static double secondsSinceTick();
   static void testHeartbeat();
 
   template<typename T>

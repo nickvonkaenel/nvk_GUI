@@ -31,7 +31,7 @@ class GDKWindow final : public Window {
 public:
   static float globalScaleFactor();
 
-  GDKWindow(ImGuiViewport *, DockerHost *);
+  GDKWindow(ImGuiViewport *, HostViewport *);
   ~GDKWindow() override;
 
   void create() override;

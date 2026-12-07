@@ -1,13 +1,19 @@
 src_sources = files([
   'action.cpp',
   'api.cpp',
+  'assert_context.cpp',
+  'build_info.cpp',
   'color.cpp',
   'context.cpp',
   'docker.cpp',
+  'draw_stamp.cpp',
+  'embed.cpp',
   'error.cpp',
   'event_mouse.cpp',
+  'test_input.cpp',
   'font.cpp',
   'font_registry.cpp',
+  'frame_snapshot.cpp',
   'function.cpp',
   'image.cpp',
   'image_loader.cpp',
@@ -16,14 +22,16 @@ src_sources = files([
   'localize.cpp',
   'main.cpp',
   'menu.cpp',
+  'native_region.cpp',
   'opengl_renderer.cpp',
   'png_image.cpp',
   'renderer.cpp',
   'resource.cpp',
   'settings.cpp',
+  'timer_rate.cpp',
   'viewport.cpp',
   'window.cpp',
-])
+]) + [build_info]
 
 src_args = []
 src_dependencies = [common_dep, libjpeg_dep, libpng_dep, zlib_dep, dependency('threads')]
@@ -43,6 +51,7 @@ endif
 
 if host_machine.system() == 'darwin'
   src_sources += files([
+    'cocoa_display_clock.mm',
     'cocoa_events.mm',
     'cocoa_font.mm',
     'cocoa_inject.mm',
@@ -63,6 +72,7 @@ if host_machine.system() == 'darwin'
 elif host_machine.system() == 'windows'
   src_sources += files([
     'd3d10_renderer.cpp',
+    'win32_display_clock.cpp',
     'win32_droptarget.cpp',
     'win32_font.cpp',
     'win32_opengl.cpp',
@@ -87,11 +97,14 @@ else
 
   src_sources += files([
     'fc_font.cpp',
+    'gdk_display_clock.cpp',
     'gdk_opengl.cpp',
     'gdk_platform.cpp',
     'gdk_window.cpp',
   ])
 
+  # dladdr for failed-assertion stacks (assert_context.cpp); part of libc since glibc 2.34.
+  src_dependencies += meson.get_compiler('cpp').find_library('dl', required: false)
   src_dependencies += [
     dependency('fontconfig'),
     dependency('epoxy'),

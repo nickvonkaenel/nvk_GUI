@@ -32,6 +32,14 @@ and also as a unique identifier for storing settings.)")
   return new Context {label, API_GET(config_flags)};
 }
 
+API_FUNC(0_10, void, SetProximityScrollbars, (Context*,ctx)(double,scale)(bool,animate),
+"Use proximity-sensitive scrollbar thumbs at the given UI scale. Zero restores standard scrollbars.")
+{
+  FRAME_GUARD;
+  ctx->IO().ProximityScrollbarScale = static_cast<float>(scale);
+  ctx->IO().ProximityScrollbarAnimate = animate;
+}
+
 API_FUNC(0_1, double, GetTime, (Context*,ctx),
 "Get global imgui time. Incremented every frame.")
 {

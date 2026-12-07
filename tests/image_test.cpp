@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 #include <imgui/imgui.h>
+#include <imgui/imgui_internal.h>
 #include <memory>
 #include <reaper_plugin.h>
 
@@ -111,6 +112,114 @@ TEST(ImageTest, ImagesBypassGCGuard) {
   }
   std::unique_ptr<Image> image {Image::fromMemory(pngData(), sizeof(PNG_2x3))};
   EXPECT_TRUE(image->ready());
+}
+
+// A DrawStamp replay may be a script's only use of an image. Replaying must
+// keep it alive, or it is collected and the documented re-record path
+// (DrawList_AddImage with the same image) throws on the dangling handle.
+TEST(ImageTest, ReplayKeepsTheImageAlive) {
+  Image *image {Image::fromMemory(pngData(), sizeof(PNG_2x3))};
+  const unsigned int id {image->uniqId()};
+  for(int frame {}; frame < 16; ++frame) {
+    ASSERT_EQ(Image::forReplay(image, id), image);
+    Resource::testHeartbeat();
+  }
+  EXPECT_TRUE(Resource::isValid(image));
+
+  // A stale id (a different image at a reused address) neither resolves nor
+  // keeps the image alive.
+  for(int frame {}; frame < 4; ++frame) {
+    EXPECT_EQ(Image::forReplay(image, id + 1), nullptr);
+    Resource::testHeartbeat();
+  }
+  EXPECT_FALSE(Resource::isValid(image)); // collected
+  EXPECT_EQ(Image::forReplay(image, id), nullptr);
+}
+
+// A persistent script's closed window renders nothing, so an image can be
+// dropped while its texture still waits for its first upload. It must never
+// come back as a request to create a texture with no pixels: the next window
+// to render would fail the Pixels != NULL assertion.
+TEST(ImageTest, TextureDroppedBeforeFirstRenderStaysDestroyed) {
+  unsigned char pixels[4] {};
+  ImTextureData tex;
+  tex.Status = ImTextureStatus_WantCreate;
+  tex.Pixels = pixels;
+
+  Bitmap::retireTexture(&tex);
+  EXPECT_EQ(tex.Status, ImTextureStatus_Destroyed);
+  EXPECT_EQ(tex.Pixels, nullptr);
+
+  ImTextureDataUpdateNewFrame(&tex);
+  EXPECT_EQ(tex.Status, ImTextureStatus_Destroyed);
+}
+
+TEST(ImageTest, UploadedTextureWaitsForTheBackendToDestroyIt) {
+  unsigned char pixels[4] {};
+  ImTextureData tex;
+  tex.Status = ImTextureStatus_OK;
+  tex.Pixels = pixels;
+  tex.SetTexID(static_cast<ImTextureID>(1));
+
+  Bitmap::retireTexture(&tex);
+  ImTextureDataUpdateNewFrame(&tex);
+  EXPECT_EQ(tex.Status, ImTextureStatus_WantDestroy);
+  EXPECT_EQ(tex.Pixels, nullptr);
+
+  // what every backend does once it has released the texture
+  tex.SetTexID(ImTextureID_Invalid);
+  tex.SetStatus(ImTextureStatus_Destroyed);
+  ImTextureDataUpdateNewFrame(&tex);
+  EXPECT_EQ(tex.Status, ImTextureStatus_Destroyed);
+}
+
+// OpenGL frees its textures with the last window. Reopening must not ask the
+// backend to create an image that released its pixels and isn't drawn this frame.
+TEST(ImageTest, TextureWithoutPixelsWaitsOffTheRenderersList) {
+  unsigned char pixels[4] {};
+  ImTextureData released, restored, uploaded, retiring;
+  released.Status = ImTextureStatus_WantCreate;
+  restored.Status = ImTextureStatus_WantCreate;
+  restored.Pixels = pixels;
+  uploaded.Status = ImTextureStatus_OK;
+  retiring.Status = ImTextureStatus_WantDestroy;
+
+  ImVector<ImTextureData *> textures;
+  textures.push_back(&released);
+  textures.push_back(&restored);
+  textures.push_back(&uploaded);
+  textures.push_back(&retiring);
+
+  Bitmap::holdTexturesWithoutPixels(textures);
+  ASSERT_EQ(textures.Size, 3);
+  EXPECT_EQ(textures[0], &restored);
+  EXPECT_EQ(textures[1], &uploaded);
+  EXPECT_EQ(textures[2], &retiring);
+  EXPECT_EQ(released.Status, ImTextureStatus_WantCreate);
+
+  restored.Pixels = nullptr; // not ImGui's to free
+}
+
+TEST(ImageTest, PixelWritesClipAtTheLeftAndTop) {
+  auto bitmap {std::make_unique<Bitmap>(2, 2, 4)};
+  struct { unsigned int size, alloc; double data[16]; } input {16, 16, {}};
+  struct { unsigned int size, alloc; double data[4]; } output {4, 4, {}};
+  std::fill(std::begin(input.data), std::end(input.data), 0xff0000ffp0);
+  const auto *source {reinterpret_cast<const reaper_array *>(&input)};
+  auto *destination {reinterpret_cast<reaper_array *>(&output)};
+
+  bitmap->copyPixels<true>(-2, 0, 1, 1, source);
+  bitmap->copyPixels<true>(0, -2, 1, 1, source);
+  bitmap->copyPixels<false>(0, 0, 2, 2, destination);
+  for(const double pixel : output.data)
+    EXPECT_EQ(pixel, 0.0);
+
+  input.data[3] = 0x00ff00ffp0;
+  bitmap->copyPixels<true>(-1, -1, 2, 2, source);
+  bitmap->copyPixels<false>(0, 0, 2, 2, destination);
+  EXPECT_EQ(output.data[0], 0x00ff00ffp0);
+  for(int i {1}; i < 4; ++i)
+    EXPECT_EQ(output.data[i], 0.0);
 }
 
 // Bitmap::queueTextureUpdates runs once per frame from Context::endFrame. The

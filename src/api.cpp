@@ -18,6 +18,7 @@
 #include "api.hpp"
 #include "api_eel.hpp"
 
+#include "assert_context.hpp"
 #include "context.hpp"
 
 #include <cassert>
@@ -343,14 +344,14 @@ const char *API::lastError() noexcept
 }
 
 template<typename... Args>
-void setError(std::format_string<Args...> fmt, Args&&... args)
+void setError(gui_format::format_string<Args...> fmt, Args&&... args)
 {
   // only report the first error per CallConv::Safe API call
   // so that EEL callback errors are not masked by later ones
   if(!g_lastError.empty())
     return;
 
-  g_lastError = std::vformat(fmt.get(), std::make_format_args(args...));
+  g_lastError = gui_format::vformat(fmt.get(), gui_format::make_format_args(args...));
   ReaScriptError(g_lastError.c_str());
 }
 
@@ -363,6 +364,9 @@ void API::handleError(const char *fnName, const reascript_error &e)
 void API::handleError(const char *fnName, const imgui_error &e)
 {
   setError("!" API_PREFIX "{}: {}", fnName, e.what());
+  // Name the API call on a failed assertion's record (no-op otherwise).
+  if(const char *error {API::lastError()})
+    AssertContext::attachError(error);
   assert(Context::current());
   delete Context::current();
 }

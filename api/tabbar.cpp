@@ -17,6 +17,8 @@
 
 #include "helper.hpp"
 
+static constexpr int NvkTabBarFlags_FittingPolicyResizeDown = ImGuiTabBarFlags_FittingPolicyShrink;
+
 API_SECTION("Tab Bar");
 
 API_FUNC(0_1, bool, BeginTabBar, (Context*,ctx)
@@ -24,7 +26,10 @@ API_FUNC(0_1, bool, BeginTabBar, (Context*,ctx)
 "Create and append into a TabBar.")
 {
   FRAME_GUARD;
-  return ImGui::BeginTabBar(str_id, API_GET(flags));
+  int nativeFlags = API_GET(flags);
+  if(!(nativeFlags & ImGuiTabBarFlags_FittingPolicyMask_))
+    nativeFlags |= ImGuiTabBarFlags_FittingPolicyShrink; // binding's pre-1.92.2 default
+  return ImGui::BeginTabBar(str_id, nativeFlags);
 }
 
 API_FUNC(0_1, void, EndTabBar, (Context*,ctx),
@@ -53,7 +58,7 @@ API_ENUM(0_1, TabBarFlags_NoTooltip,
   "Disable tooltips when hovering a tab.");
 API_ENUM(0_9_2, TabBarFlags_DrawSelectedOverline,
   "Draw selected overline markers over selected tab");
-API_ENUM(0_1, TabBarFlags_FittingPolicyResizeDown,
+API_ENUM_NS(0_1, Nvk, TabBarFlags_FittingPolicyResizeDown,
   "Resize tabs when they don't fit.");
 API_ENUM(0_1, TabBarFlags_FittingPolicyScroll,
   "Add scroll buttons when tabs don't fit.");

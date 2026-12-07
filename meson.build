@@ -1,5 +1,5 @@
 project('nvkgui', 'cpp',
-  version: 'unknown',
+  version: files('VERSION'),
   meson_version: '>= 1.1',
   default_options: [
     'b_lto=true', # -fno-lto added below in debug builds
@@ -27,6 +27,9 @@ project('nvkgui', 'cpp',
     'werror=true',
     'imgui:werror=false',
     'freetype2:werror=false',
+    # werror=false covers only the compile; with LTO, GCC 13 re-diagnoses FreeType's code at the -Werror link of
+    # our targets (a false stringop-overflow in af_face_globals_new), so it stays out of LTO.
+    'freetype2:b_lto=false',
   ])
 
 fs = import('fs')
@@ -85,13 +88,21 @@ if get_option('buildtype') == 'debug'
     '-fno-lto' # meson is lacking a b_lto=if-release option
   ]}
 else
-  global_cpp_args += {'msvc':  global_cpp_args['msvc'] + [
-    '/GL', # whole program optimization
-    '/Gy', # enable function-level linking
-    '/Zc:inline', # remove unreferenced COMDAT
-    '/Zi', # generate a PDB file (implies /DEBUG and /Zo)
-  ]}
+  # Release builds keep full debug information beside the binary (PDB on
+  # Windows; DWARF that the release scripts split into a dSYM or .debug file
+  # and strip from the shipped copy), so crash-report stacks can be symbolized
+  # against the archived symbols. It does not change the generated code.
+  global_cpp_args += {
+    'gcc': global_cpp_args['gcc'] + ['-g'],
+    'msvc':  global_cpp_args['msvc'] + [
+      '/GL', # whole program optimization
+      '/Gy', # enable function-level linking
+      '/Zc:inline', # remove unreferenced COMDAT
+      '/Zi', # generate a PDB file (implies /DEBUG and /Zo)
+    ],
+  }
   link_args += {'msvc':  link_args['msvc'] + [
+    '/DEBUG', # meson adds it only for debug builds; release writes no PDB without it
     '/LTCG',
     '/OPT:REF,ICF,LBR', # re-enable link-time optimizations when /DEBUG is set
   ]}
@@ -182,7 +193,15 @@ subdir('api')
 subdir('shims')
 subdir('src')
 
+library_link_args = []
+if host_machine.system() == 'darwin' and get_option('b_lto') and get_option('buildtype') != 'debug'
+  # Keep the LTO-generated object: the debug map points into it, and dsymutil
+  # needs it to build the release dSYM.
+  library_link_args += '-Wl,-object_path_lto,' + (meson.current_build_dir() / 'reaper_nvkgui_lto.o')
+endif
+
 reaimgui = shared_library('reaper_nvkgui-' + arch_suffix, win32_resources,
+  link_args: library_link_args,
   link_whole: [api, shims, src],
   name_prefix: '',
   install: true,

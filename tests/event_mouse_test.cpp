@@ -1,5 +1,9 @@
 #include "../src/event_mouse.hpp"
 
+#ifdef __APPLE__
+#include "../src/platform.hpp"
+#endif
+
 #include <imgui/imgui_internal.h>
 #include <gtest/gtest.h>
 
@@ -62,6 +66,26 @@ TEST_F(EventMouseTest, TargetedClickBetweenFrames)
   EXPECT_FALSE(hovered);
   EXPECT_EQ(ctx->IO.MousePos.x, cursor.x);
 }
+
+#ifdef __APPLE__
+TEST_F(EventMouseTest, CoordinatesBetweenFramesNeedNoCurrentContext)
+{
+  Platform::updateMonitors();
+  const ImVec2 native {40, 75};
+  ImVec2 position {native};
+  Platform::scalePosition(&position);
+  const auto &monitors {ctx->PlatformIO.Monitors};
+  if(!monitors.empty())
+    EXPECT_FLOAT_EQ(position.y, monitors[0].MainSize.y - 1 - native.y);
+  ImGui::SetCurrentContext(nullptr);
+
+  ImVec2 betweenFrames {native};
+  Platform::scalePosition(&betweenFrames);
+  EXPECT_FLOAT_EQ(betweenFrames.x, position.x);
+  EXPECT_FLOAT_EQ(betweenFrames.y, position.y);
+  EXPECT_EQ(ImGui::GetCurrentContext(), nullptr);
+}
+#endif
 
 TEST_F(EventMouseTest, HeldTargetedClickKeepsPositionUntilRelease)
 {

@@ -60,10 +60,26 @@ public:
   virtual ImVec2 framebufScale() const;
   virtual void onChanged() = 0;
   virtual void setIME(ImGuiPlatformImeData *) = 0;
+  // see Renderer::canPresentNow
+  virtual bool canPresentNow() const { return false; }
 
 protected:
   Context *m_ctx;
   ImGuiViewport *m_viewport;
+};
+
+class Window;
+
+// A viewport whose platform window lives inside a window owned by someone
+// else: a REAPER docker (DockerHost) or an embed parent (EmbedHost). Its
+// position and size follow that window instead of Dear ImGui's requests.
+class HostViewport : public Viewport {
+public:
+  using Viewport::Viewport;
+
+  virtual Window *window() const = 0;
+  // The REAPER docker holding the window, for DockerHost only
+  virtual Docker *docker() const { return nullptr; }
 };
 
 #endif

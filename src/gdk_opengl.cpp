@@ -39,6 +39,9 @@ public:
   void setSize(ImVec2) override;
   void render(void *) override;
   void swapBuffers(void *) override;
+  // render() draws at once (cairo, or a pixel copy a later WM_PAINT shows)
+  // and never waits for the display, so a replay can render at any time.
+  bool canPresentNow() const override { return true; }
 
 private:
   void initSoftwareBlit();
@@ -83,7 +86,7 @@ GDKOpenGL::GDKOpenGL(RendererFactory *factory, Window *window)
 {
   GdkWindow *osWindow;
 
-  if(m_window->isDocked() || Settings::ForceSoftware) {
+  if(m_window->isHosted() || Settings::ForceSoftware) {
     initSoftwareBlit();
     osWindow = m_offscreen.get();
   }
@@ -123,7 +126,7 @@ GDKOpenGL::GDKOpenGL(RendererFactory *factory, Window *window)
 
   setup();
 
-  if(m_window->isDocked())
+  if(m_window->isHosted())
     return;
 
   // prevent invalidation (= displaying garbage) when moving another window over

@@ -14,12 +14,17 @@ else
 endif
 
 genversion_src = vcs_tag(
-  command: [find_program('git'), 'describe', '--match=v*', '--dirty=+'],
-  input: 'genversion.cpp.in', output: 'genversion.cpp', fallback: '0.0-nogit')
+  command: [find_program('python3'), files('version.py')],
+  input: 'genversion.cpp.in', output: 'genversion.cpp', fallback: meson.project_version())
 genversion = executable('genversion', genversion_src, native: native,
   dependencies: [compat_dep])
 version = custom_target('version.hpp',
   command: [genversion], capture: true, output: 'version.hpp')
+# Release package checks read this marker from the binary to tie it to a commit.
+build_info = custom_target('buildinfo.hpp',
+  command: [find_program('python3'), files('build_info.py'),
+    host_machine.system(), arch_suffix, '@OUTPUT@'],
+  output: 'buildinfo.hpp', build_always_stale: true)
 
 genbinding = executable('genbinding',
   ['genbinding.cpp', version],
@@ -27,7 +32,14 @@ genbinding = executable('genbinding',
 gendialog = executable('gendialog', ['gendialog.cpp', version], native: native,
   dependencies: [boost_native_dep, compat_dep, swell_native_dep])
 
-if host_machine.system() == 'windows'
+if host_machine.system() == 'windows' and get_option('d3d_shader_stub')
+  # Only for compile checks from macOS or Linux, which have no D3DCompiler: placeholder bytecode lets the renderer
+  # compile, but a library built this way cannot draw.
+  gend3dshader = generator(find_program('python3'),
+    capture: true,
+    output: '@PLAINNAME@.ipp',
+    arguments: ['-c', 'print("0x00,")', '@EXTRA_ARGS@', '@INPUT@'])
+elif host_machine.system() == 'windows'
   d3dcompiler_dep = cpp_native.find_library('D3DCompiler')
   gend3dshader = executable('gend3dshader',
     ['gend3dshader.cpp'],

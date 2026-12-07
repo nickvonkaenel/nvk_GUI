@@ -19,8 +19,10 @@
 #include "drawlist.hpp"
 
 #include "../src/color.hpp"
+#include "../src/draw_batch.hpp"
 #include "../src/font.hpp"
 #include "../src/image.hpp"
+#include "../src/nine_slice.hpp"
 
 #include <cmath>
 #include <imgui/imgui_internal.h> // ShadeVertsTransformPos
@@ -64,48 +66,74 @@ API_FUNC(0_1, void, DrawList_PushClipRect, (DrawListProxy*,draw_list)
 R"(Render-level scissoring. Prefer using higher-level PushClipRect to affect
 logic (hit-testing and widget culling).)")
 {
-  draw_list->get()->PushClipRect(
-    ImVec2(clip_rect_min_x, clip_rect_min_y),
-    ImVec2(clip_rect_max_x, clip_rect_max_y),
-    API_GET(intersect_with_current_clip_rect));
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const ImVec2 crMin(clip_rect_min_x, clip_rect_min_y);
+  const ImVec2 crMax(clip_rect_max_x, clip_rect_max_y);
+  const bool intersect {API_GET(intersect_with_current_clip_rect)};
+  ctx->noteDrawListClipPush(dl, crMin, crMax, intersect);
+  dl->PushClipRect(crMin, crMax, intersect);
 }
 
 API_FUNC(0_1, void, DrawList_PushClipRectFullScreen, (DrawListProxy*,draw_list),
 "")
 {
-  draw_list->get()->PushClipRectFullScreen();
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  ctx->noteDrawListClipPush(dl, ImVec2(0, 0), ImVec2(0, 0), false);
+  dl->PushClipRectFullScreen();
 }
 
 API_FUNC(0_1, void, DrawList_PopClipRect, (DrawListProxy*,draw_list),
 "See DrawList_PushClipRect")
 {
-  draw_list->get()->PopClipRect();
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  dl->PopClipRect();
+  ctx->noteDrawListClipPop(dl);
 }
 
-API_ENUM_NS(0_2, Im, DrawFlags_None, "");
-API_ENUM_NS(0_2, Im, DrawFlags_Closed,
+static constexpr int NvkDrawFlags_None = 0, NvkDrawFlags_Closed = 1;
+static constexpr int NvkDrawFlags_RoundCornersTopLeft = ImDrawFlags_RoundTopLeft;
+static constexpr int NvkDrawFlags_RoundCornersTopRight = ImDrawFlags_RoundTopRight;
+static constexpr int NvkDrawFlags_RoundCornersBottomLeft = ImDrawFlags_RoundBottomLeft;
+static constexpr int NvkDrawFlags_RoundCornersBottomRight = ImDrawFlags_RoundBottomRight;
+static constexpr int NvkDrawFlags_RoundCornersNone = ImDrawFlags_RoundNone;
+static constexpr int NvkDrawFlags_RoundCornersTop = ImDrawFlags_RoundTop;
+static constexpr int NvkDrawFlags_RoundCornersBottom = ImDrawFlags_RoundBottom;
+static constexpr int NvkDrawFlags_RoundCornersLeft = ImDrawFlags_RoundLeft;
+static constexpr int NvkDrawFlags_RoundCornersRight = ImDrawFlags_RoundRight;
+static constexpr int NvkDrawFlags_RoundCornersAll = ImDrawFlags_RoundAll;
+
+static ImDrawFlags drawFlags(int flags)
+{
+  return (flags & ~1) | ((flags & 1) ? ImDrawFlags_Closed : 0);
+}
+
+API_ENUM_NS(0_2, Nvk, DrawFlags_None, "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_Closed,
 R"(DrawList_PathStroke, DrawList_AddPolyline: specify that shape should be
    closed (Important: this is always == 1 for legacy reason).)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersTopLeft,
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersTopLeft,
 R"(DrawList_AddRect, DrawList_AddRectFilled, DrawList_PathRect: enable rounding
    top-left corner only (when rounding > 0.0, we default to all corners).)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersTopRight,
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersTopRight,
 R"(DrawList_AddRect, DrawList_AddRectFilled, DrawList_PathRect: enable rounding
    top-right corner only (when rounding > 0.0, we default to all corners).)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersBottomLeft,
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersBottomLeft,
 R"(DrawList_AddRect, DrawList_AddRectFilled, DrawList_PathRect: enable rounding
    bottom-left corner only (when rounding > 0.0, we default to all corners).)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersBottomRight,
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersBottomRight,
 R"(DrawList_AddRect, DrawList_AddRectFilled, DrawList_PathRect: enable rounding
    bottom-right corner only (when rounding > 0.0, we default to all corners).)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersNone,
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersNone,
 R"(DrawList_AddRect, DrawList_AddRectFilled, DrawList_PathRect: disable rounding
    on all corners (when rounding > 0.0). This is NOT zero, NOT an implicit flag!.)");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersTop,    "");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersBottom, "");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersLeft,   "");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersRight,  "");
-API_ENUM_NS(0_2, Im, DrawFlags_RoundCornersAll,    "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersTop,    "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersBottom, "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersLeft,   "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersRight,  "");
+API_ENUM_NS(0_2, Nvk, DrawFlags_RoundCornersAll,    "");
 
 API_SUBSECTION("Primitives",
 R"(Filled shapes must always use clockwise winding order! The anti-aliasing
@@ -139,7 +167,7 @@ API_FUNC(0_1, void, DrawList_AddRect, (DrawListProxy*,draw_list)
   draw_list->get()->AddRect(
     ImVec2(p_min_x, p_min_y), ImVec2(p_max_x, p_max_y),
     Color::fromBigEndian(col_rgba),
-    API_GET(rounding), API_GET(flags), API_GET(thickness));
+    API_GET(rounding), API_GET(thickness), drawFlags(API_GET(flags)));
 }
 
 API_FUNC(0_1, void, DrawList_AddRectFilled, (DrawListProxy*,draw_list)
@@ -267,7 +295,13 @@ API_FUNC(0_1, void, DrawList_AddText, (DrawListProxy*,draw_list)
 (double,x) (double,y) (int,col_rgba) (const char*,text),
 "")
 {
-  draw_list->get()->AddText(ImVec2(x, y), Color::fromBigEndian(col_rgba), text);
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const ImU32 col {Color::fromBigEndian(col_rgba)};
+  const int vtxBefore {dl->VtxBuffer.Size};
+  dl->AddText(ImVec2(x, y), col, text);
+  if((col & IM_COL32_A_MASK) != 0)
+    ctx->noteDrawListText(dl, ImVec2(x, y), dl->_Data->FontSize, text, vtxBefore, dl->VtxBuffer.Size);
 }
 
 API_FUNC(0_4, void, DrawList_AddTextEx, (DrawListProxy*,draw_list)
@@ -302,8 +336,15 @@ cpu_fine_clip_rect_* only takes effect if all four are non-nil.)")
     imfont = font->instance(ctx);
   }
 
+  const int vtxBefore {dl->VtxBuffer.Size};
   dl->AddText(imfont, font_size, ImVec2(pos_x, pos_y), col_rgba,
     text, nullptr, API_GET(wrap_width), cpu_fine_clip_rect_ptr);
+  if((col_rgba & IM_COL32_A_MASK) != 0) {
+    const float effectiveSize {
+      font_size > 0.0 ? static_cast<float>(font_size) : dl->_Data->FontSize
+    };
+    ctx->noteDrawListText(dl, ImVec2(pos_x, pos_y), effectiveSize, text, vtxBefore, dl->VtxBuffer.Size);
+  }
 }
 
 API_FUNC(0_10, void, DrawList_AddTextRotated, (DrawListProxy*,draw_list)
@@ -350,12 +391,12 @@ of every frame.)")
 {
   ImDrawList *dl {draw_list->get()};
   if(enabled)
-    dl->Flags &= ~ImDrawListFlags_NoTextPixelSnap;
+    dl->Flags &= ~ImDrawFlags_TextNoPixelSnap;
   else
-    dl->Flags |= ImDrawListFlags_NoTextPixelSnap;
+    dl->Flags |= ImDrawFlags_TextNoPixelSnap;
 }
 
-static std::vector<ImVec2> makePointsArray(const reaper_array *points)
+static const std::vector<ImVec2> &makePointsArray(Context *ctx, const reaper_array *points)
 {
   assertValid(points);
 
@@ -364,7 +405,8 @@ static std::vector<ImVec2> makePointsArray(const reaper_array *points)
       {"an odd amount of points was provided (expected x,y pairs)"};
   }
 
-  std::vector<ImVec2> out;
+  auto &out {ctx->drawPoints()};
+  out.clear();
   out.reserve(points->size / 2);
   for(unsigned int i {}; i < points->size; i += 2)
     out.push_back(ImVec2(points->data[i], points->data[i+1]));
@@ -397,18 +439,45 @@ API_FUNC(0_2, void, DrawList_AddPolyline, (DrawListProxy*,draw_list)
 (reaper_array*,points) (int,col_rgba) (int,flags) (double,thickness),
 "Points is a list of x,y coordinates.")
 {
-  const std::vector<ImVec2> &vec2points {makePointsArray(points)};
-  draw_list->get()->AddPolyline(
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const auto &vec2points {makePointsArray(ctx, points)};
+  dl->AddPolyline(
     vec2points.data(), vec2points.size(), Color::fromBigEndian(col_rgba),
-    flags, thickness);
+    thickness, drawFlags(flags));
+}
+
+API_FUNC(0_10, void, DrawList_AddPolylineHorizontalGradient,
+(DrawListProxy*,draw_list)
+(reaper_array*,points) (reaper_array*,stops) (int,flags) (double,thickness),
+R"(Strokes the polyline through points (x,y pairs) once, as DrawList_AddPolyline
+does, colored by a horizontal gradient: stops holds x,col_rgba pairs in
+ascending x, and each part of the stroke takes the color its x falls at,
+blended linearly between stops and held past either end. One stroke has exact
+joins and no overlaps, so a gradient outline stays even where its segments
+meet. nvk_GUI only.)")
+{
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const auto &vec2points {makePointsArray(ctx, points)};
+  assertValid(stops);
+  if(stops->size % 2) {
+    throw reascript_error
+      {"expected two values for each stop (x,col_rgba)"};
+  }
+  DrawBatch::addPolylineHorizontalGradient(dl, vec2points.data(),
+    static_cast<int>(vec2points.size()), stops->data, stops->size,
+    thickness, drawFlags(flags));
 }
 
 API_FUNC(0_6, void, DrawList_AddConvexPolyFilled, (DrawListProxy*,draw_list)
 (reaper_array*,points) (int,col_rgba),
 "Note: Anti-aliased filling requires points to be in clockwise order.")
 {
-  const std::vector<ImVec2> &vec2points {makePointsArray(points)};
-  draw_list->get()->AddConvexPolyFilled(
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const auto &vec2points {makePointsArray(ctx, points)};
+  dl->AddConvexPolyFilled(
     vec2points.data(), vec2points.size(), Color::fromBigEndian(col_rgba));
 }
 
@@ -416,9 +485,74 @@ API_FUNC(0_9, void, DrawList_AddConcavePolyFilled, (DrawListProxy*,draw_list)
 (reaper_array*,points) (int,col_rgba),
 "Concave polygon fill is more expensive than convex one: it has O(N^2) complexity.")
 {
-  const std::vector<ImVec2> &vec2points {makePointsArray(points)};
-  draw_list->get()->AddConcavePolyFilled(
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  const auto &vec2points {makePointsArray(ctx, points)};
+  dl->AddConcavePolyFilled(
     vec2points.data(), vec2points.size(), Color::fromBigEndian(col_rgba));
+}
+
+static void assertGroupsOfFour(const reaper_array *coords, const char *what)
+{
+  assertValid(coords);
+
+  if(coords->size % 4)
+    throw reascript_error {"expected four values for each {}", what};
+}
+
+API_FUNC(0_10, void, DrawList_AddLines, (DrawListProxy*,draw_list)
+(reaper_array*,lines) (int,col_rgba) (RO<double*>,thickness,1.0),
+R"(Draws one straight line for each x1,y1,x2,y2 in lines: the same lines, in the
+same order, as calling DrawList_AddLine for each, in a single call. For views
+drawing hundreds of separate segments a frame. nvk_GUI only.)")
+{
+  assertGroupsOfFour(lines, "line (x1,y1,x2,y2)");
+  DrawBatch::addLines(draw_list->get(), lines->data, lines->size,
+    Color::fromBigEndian(col_rgba), API_GET(thickness));
+}
+
+API_FUNC(0_10, void, DrawList_AddRectsFilled, (DrawListProxy*,draw_list)
+(reaper_array*,rects) (int,col_rgba),
+R"(Fills one rectangle for each min_x,min_y,max_x,max_y in rects: the same
+rectangles, in the same order, as calling DrawList_AddRectFilled without
+rounding for each, in a single call. nvk_GUI only.)")
+{
+  assertGroupsOfFour(rects, "rectangle (min_x,min_y,max_x,max_y)");
+  DrawBatch::addRectsFilled(draw_list->get(), rects->data, rects->size,
+    Color::fromBigEndian(col_rgba));
+}
+
+API_FUNC(0_10, void, DrawList_AddRectsFilledMultiColor, (DrawListProxy*,draw_list)
+(reaper_array*,rects)
+(int,col_upr_left) (int,col_upr_right) (int,col_bot_right) (int,col_bot_left),
+R"(Fills one rectangle for each min_x,min_y,max_x,max_y in rects with the same
+four corner colors: the same rectangles, in the same order, as calling
+DrawList_AddRectFilledMultiColor for each, in a single call. For views drawing
+a gradient column per pixel. nvk_GUI only.)")
+{
+  assertGroupsOfFour(rects, "rectangle (min_x,min_y,max_x,max_y)");
+  DrawBatch::addRectsFilledMultiColor(draw_list->get(), rects->data, rects->size,
+    Color::fromBigEndian(col_upr_left),  Color::fromBigEndian(col_upr_right),
+    Color::fromBigEndian(col_bot_right), Color::fromBigEndian(col_bot_left));
+}
+
+API_FUNC(0_10, void, DrawList_AddRectsFilledVerticalGradient, (DrawListProxy*,draw_list)
+(reaper_array*,rects),
+R"(Fills one vertical-gradient rectangle for each
+min_x,min_y,max_x,max_y,col_top_rgba,col_bot_rgba in rects: the same
+rectangles, in the same order, as calling DrawList_AddRectFilledMultiColor
+with per-rectangle top and bottom colors for each, in a single call.
+nvk_GUI only.)")
+{
+  assertValid(rects);
+  if(rects->size % 6) {
+    throw reascript_error {
+      "expected six values for each rectangle "
+      "(min_x,min_y,max_x,max_y,col_top_rgba,col_bot_rgba)"
+    };
+  }
+  DrawBatch::addRectsFilledVerticalGradient(
+    draw_list->get(), rects->data, rects->size);
 }
 
 API_FUNC(0_8, void, DrawList_AddImage, (DrawListProxy*,draw_list)
@@ -434,11 +568,47 @@ API_FUNC(0_8, void, DrawList_AddImage, (DrawListProxy*,draw_list)
   assertValid(image);
   if(!image->ready())
     return; // still decoding or failed (see ImageFlags_Async)
-  dl->AddImage(image->texture(ctx),
+  const ImTextureRef tex {image->texture(ctx)};
+  ctx->noteDrawListImage(dl, image, image->uniqId(), tex);
+  dl->AddImage(tex,
     ImVec2(p_min_x, p_min_y), ImVec2(p_max_x, p_max_y),
     ImVec2(API_GET(uv_min_x), API_GET(uv_min_y)),
     ImVec2(API_GET(uv_max_x), API_GET(uv_max_y)),
     Color::fromBigEndian(API_GET(col_rgba)));
+}
+
+API_FUNC(0_10, void, DrawList_AddImage9Slice, (DrawListProxy*,draw_list)
+(Image*,image)
+(double,p_min_x) (double,p_min_y) (double,p_max_x) (double,p_max_y)
+(double,margin) (double,cap_l) (double,cap_t) (double,cap_r) (double,cap_b)
+(double,u1) (double,v1) (double,u2) (double,v2)
+(RO<int*>,col_rgba,0xFFFFFFFF),
+R"(Draws up to 9 slices of an image in a single call. Negative cap skips that
+edge slice and its outer margin. When opposite caps together exceed the
+rectangle they shrink proportionally to meet and the middle slice is dropped.
+nvk_GUI only.)")
+{
+  Context *ctx;
+  ImDrawList *dl {draw_list->get(&ctx)};
+  assertValid(image);
+  if(!image->ready())
+    return;
+  const ImTextureRef tex {image->texture(ctx)};
+  ctx->noteDrawListImage(dl, image, image->uniqId(), tex);
+  const ImU32 tint {Color::fromBigEndian(API_GET(col_rgba))};
+
+  NineSlice::Span xs[3], ys[3];
+  const int nx {NineSlice::spans(p_min_x, p_max_x, margin, cap_l, cap_r, u1, u2, xs)};
+  const int ny {NineSlice::spans(p_min_y, p_max_y, margin, cap_t, cap_b, v1, v2, ys)};
+
+  for(int iy {}; iy < ny; ++iy) {
+    const NineSlice::Span &sy {ys[iy]};
+    for(int ix {}; ix < nx; ++ix) {
+      const NineSlice::Span &sx {xs[ix]};
+      dl->AddImage(tex, ImVec2(sx.a, sy.a), ImVec2(sx.b, sy.b),
+        ImVec2(sx.ua, sy.ua), ImVec2(sx.ub, sy.ub), tint);
+    }
+  }
 }
 
 API_FUNC(0_8, void, DrawList_AddImageQuad, (DrawListProxy*,draw_list)
@@ -456,7 +626,9 @@ API_FUNC(0_8, void, DrawList_AddImageQuad, (DrawListProxy*,draw_list)
   assertValid(image);
   if(!image->ready())
     return;
-  dl->AddImageQuad(image->texture(ctx),
+  const ImTextureRef tex {image->texture(ctx)};
+  ctx->noteDrawListImage(dl, image, image->uniqId(), tex);
+  dl->AddImageQuad(tex,
     ImVec2(p1_x, p1_y), ImVec2(p2_x, p2_y),
     ImVec2(p3_x, p3_y), ImVec2(p4_x, p4_y),
     ImVec2(API_GET(uv1_x), API_GET(uv1_y)),
@@ -478,7 +650,9 @@ API_FUNC(0_8, void, DrawList_AddImageRounded, (DrawListProxy*,draw_list)
   assertValid(image);
   if(!image->ready())
     return;
-  dl->AddImageRounded(image->texture(ctx),
+  const ImTextureRef tex {image->texture(ctx)};
+  ctx->noteDrawListImage(dl, image, image->uniqId(), tex);
+  dl->AddImageRounded(tex,
     ImVec2(p_min_x, p_min_y), ImVec2(p_max_x, p_max_y),
     ImVec2(uv_min_x, uv_min_y), ImVec2(uv_max_x, uv_max_y),
     Color::fromBigEndian(col_rgba), rounding, API_GET(flags));
@@ -519,7 +693,7 @@ API_FUNC(0_2, void, DrawList_PathStroke, (DrawListProxy*,draw_list)
 "")
 {
   draw_list->get()->PathStroke(
-    Color::fromBigEndian(col_rgba), API_GET(flags), API_GET(thickness));
+    Color::fromBigEndian(col_rgba), API_GET(thickness), drawFlags(API_GET(flags)));
 }
 
 API_FUNC(0_1, void, DrawList_PathArcTo, (DrawListProxy*,draw_list)
@@ -578,13 +752,24 @@ API_FUNC(0_1, void, DrawList_PathRect, (DrawListProxy*,draw_list)
 }
 
 DrawListSplitter::DrawListSplitter(DrawListProxy *draw_list)
-  : m_drawlist {draw_list}, m_lastList {draw_list->get()}
+  : m_drawlist {draw_list}, m_lastList {draw_list->get(&m_ctx)}
 {
+}
+
+DrawListSplitter::~DrawListSplitter()
+{
+  if(Context *ctx {context()})
+    ctx->setDrawListSplitterActive(m_lastList, this, false);
 }
 
 bool DrawListSplitter::isValid() const
 {
   return !!DrawListProxy::isValid(m_drawlist);
+}
+
+Context *DrawListSplitter::context() const
+{
+  return m_ctx && Resource::isValid(m_ctx) ? m_ctx : nullptr;
 }
 
 ImDrawListSplitter *DrawListSplitter::operator->()
@@ -593,14 +778,18 @@ ImDrawListSplitter *DrawListSplitter::operator->()
   return &m_splitter;
 }
 
-ImDrawList *DrawListSplitter::drawList() const
+ImDrawList *DrawListSplitter::drawList(Context **ctxOut) const
 {
   // Prevent crashes when calling Merge on a different window and its drawlist
   // (eg. Foreground) is still unused and blank.
   //
   // Merge only copies indices and commands, NOT vertices.
-  if(m_drawlist->get() == m_lastList)
+  Context *ctx {};
+  if(m_drawlist->get(&ctx) == m_lastList) {
+    if(ctxOut)
+      *ctxOut = ctx;
     return m_lastList;
+  }
   else
     throw reascript_error
       {"cannot use DrawListSplitter over multiple windows"};
@@ -638,24 +827,164 @@ API_FUNC(0_7_1, void, DrawListSplitter_Clear, (DrawListSplitter*,splitter),
 "")
 {
   (*splitter)->Clear();
+  if(Context *ctx {splitter->context()}) {
+    ctx->setDrawListSplitterActive(splitter->lastList(), splitter, false);
+    ctx->noteDrawListSplitter(splitter->lastList());
+  }
 }
 
 API_FUNC(0_7_1, void, DrawListSplitter_Split, (DrawListSplitter*,splitter)
 (int,count),
 "")
 {
-  (*splitter)->Split(splitter->drawList(), count);
+  assertValid(splitter);
+  Context *ctx {};
+  ImDrawList *dl {splitter->drawList(&ctx)};
+  (*splitter)->Split(dl, count);
+  const bool active {(*splitter)->_Count > 1};
+  ctx->setDrawListSplitterActive(dl, splitter, active);
+  if(active || count > 1)
+    ctx->noteDrawListSplitter(dl);
 }
 
 API_FUNC(0_7_1, void, DrawListSplitter_Merge, (DrawListSplitter*,splitter),
 "")
 {
-  (*splitter)->Merge(splitter->drawList());
+  assertValid(splitter);
+  Context *ctx {};
+  ImDrawList *dl {splitter->drawList(&ctx)};
+  (*splitter)->Merge(dl);
+  ctx->setDrawListSplitterActive(dl, splitter, false);
+  ctx->noteDrawListSplitter(dl);
 }
 
 API_FUNC(0_7_1, void, DrawListSplitter_SetCurrentChannel,
 (DrawListSplitter*,splitter) (int,channel_idx),
 "")
 {
-  (*splitter)->SetCurrentChannel(splitter->drawList(), channel_idx);
+  assertValid(splitter);
+  Context *ctx {};
+  ImDrawList *dl {splitter->drawList(&ctx)};
+  (*splitter)->SetCurrentChannel(dl, channel_idx);
+  ctx->noteDrawListSplitter(dl);
+}
+
+DrawStamp::~DrawStamp()
+{
+  detachRecordingContext();
+}
+
+void DrawStamp::detachRecordingContext()
+{
+  if(m_recordingCtx) {
+    if(Resource::isValid(m_recordingCtx))
+      m_recordingCtx->endDrawStamp(&m_data);
+    m_recordingCtx = nullptr;
+  }
+}
+
+void DrawStamp::beginRecording(Context *ctx, ImDrawList *dl, const ImVec2 origin)
+{
+  detachRecordingContext();
+  m_data.begin(dl, ctx->IO().Fonts, origin);
+  if(m_data.recording()) {
+    if(ctx->hasActiveDrawListSplitter(dl))
+      m_data.noteSplitterUsed();
+    m_recordingCtx = ctx;
+    ctx->beginDrawStamp(&m_data);
+  }
+}
+
+bool DrawStamp::endRecording(Context *ctx, ImDrawList *dl)
+{
+  detachRecordingContext();
+  return m_data.end(dl, ctx->IO().Fonts);
+}
+
+void DrawStamp::clearRecording()
+{
+  detachRecordingContext();
+  m_data.clear();
+}
+
+API_SUBSECTION("Retained Draw Stamp",
+R"(Records a contiguous slice of draw-list primitives relative to an origin and
+replays the pre-tessellated vertices and indices in one call on later frames.
+nvk_GUI only.)");
+
+API_FUNC(0_10, DrawStamp*, CreateDrawStamp, API_NO_ARGS,
+R"(Creates a reusable draw-list stamp. Keep it alive across frames by attaching
+it to a context or using it every frame. nvk_GUI only.)")
+{
+  return new DrawStamp;
+}
+
+API_FUNC(0_10, void, DrawStamp_Clear, (DrawStamp*,stamp),
+R"(Discards any recorded geometry held by the stamp. nvk_GUI only.)")
+{
+  assertValid(stamp);
+  stamp->clearRecording();
+}
+
+API_FUNC(0_10, void, DrawList_BeginStamp,
+(DrawListProxy*,draw_list) (DrawStamp*,stamp)
+(double,origin_x) (double,origin_y),
+R"(Starts recording draw commands appended to draw_list relative to
+(origin_x, origin_y). Finish with DrawList_EndStamp on the same draw list.
+nvk_GUI only.)")
+{
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  assertValid(stamp);
+  stamp->beginRecording(ctx, dl, ImVec2(origin_x, origin_y));
+}
+
+API_FUNC(0_10, bool, DrawList_EndStamp,
+(DrawListProxy*,draw_list) (DrawStamp*,stamp),
+R"(Finishes recording into stamp. Returns true when the recorded geometry can
+be replayed with DrawList_ReplayStamp, or false when the slice used unsupported
+commands (callbacks, non-atlas textures, split channels or mid-stamp atlas
+changes). nvk_GUI only.)")
+{
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  assertValid(stamp);
+  return stamp->endRecording(ctx, dl);
+}
+
+static bool resolveStampImage(void *userData, void *handle,
+  const unsigned int uniqId, ImTextureRef *outTex)
+{
+  Context *ctx {static_cast<Context *>(userData)};
+  Image *img {Image::forReplay(handle, uniqId)};
+  if(!img)
+    return false;
+  *outTex = img->texture(ctx);
+  return true;
+}
+
+API_FUNC(0_10, bool, DrawList_ReplayStamp,
+(DrawListProxy*,draw_list) (DrawStamp*,stamp)
+(double,origin_x) (double,origin_y),
+R"(Appends the geometry recorded in stamp to draw_list translated to
+(origin_x, origin_y). Returns true if replayed, or false if the stamp is empty,
+invalidated (atlas repacked, pixel density or draw flags changed, referenced
+image destroyed, subpixel shift) and must be re-recorded. A successful replay
+counts as using the images the stamp draws, keeping them alive like
+DrawList_AddImage would. nvk_GUI only.)")
+{
+  Context *ctx {};
+  ImDrawList *dl {draw_list->get(&ctx)};
+  assertValid(stamp);
+  if(ctx->hasActiveDrawListSplitter(dl))
+    return false;
+  const ImVec2 origin(origin_x, origin_y);
+  if(!stamp->data().replay(dl, ctx->IO().Fonts, origin, &resolveStampImage, ctx))
+    return false;
+  std::vector<ImTextureRef> resolved;
+  if(stamp->data().resolveImages(&resolveStampImage, ctx, resolved))
+    ctx->noteDrawListStampReplay(dl, stamp->data(), origin, &resolved);
+  else
+    ctx->noteDrawListStampReplay(dl, stamp->data(), origin);
+  return true;
 }

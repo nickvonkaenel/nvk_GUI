@@ -8,7 +8,9 @@ output=$(mktemp "$2.XXXXXX")
 trap 'rm -f "$output"' EXIT
 trap 'exit 1' HUP INT TERM
 
-xcrun -sdk macosx metal -c "$1" -o - \
+set -- "$1" "$2" "${NVK_METAL_MODULE_CACHE:-$(dirname "$2")/metal-module-cache}"
+mkdir -p "$3"
+xcrun -sdk macosx metal -fmodules-cache-path="$3" -c "$1" -o - \
   ${MACOSX_DEPLOYMENT_TARGET:+-mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET} |
 xcrun -sdk macosx metallib - -o - |
 xxd -i > "$output"
